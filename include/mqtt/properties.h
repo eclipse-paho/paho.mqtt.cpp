@@ -54,11 +54,15 @@ using string_pair = std::tuple<string, string>;
 class property
 {
     /** The underlying Paho C property struct. */
-    MQTTProperty prop_;
+    MQTTProperty prop_{};
 
     // Make a deep copy of the property struct into this one.
     // For string properties, this allocates memory and copied the string(s)
     void copy(const MQTTProperty& other);
+
+    // Frees any heap memory owned by the C property struct, and leaves it
+    // empty so that it can be safely freed again or overwritten.
+    static void free_c_value(MQTTProperty& prop);
 
     friend class properties;
     property() {}

@@ -106,23 +106,26 @@ property::property(property&& other)
     memset(&other.prop_, 0, sizeof(MQTTProperty));
 }
 
-property::~property()
+void property::free_c_value(MQTTProperty& prop)
 {
-    switch (::MQTTProperty_getType(prop_.identifier)) {
+    switch (::MQTTProperty_getType(prop.identifier)) {
         case MQTTPROPERTY_TYPE_UTF_8_STRING_PAIR:
-            free(prop_.value.value.data);
+            free(prop.value.value.data);
             // Fall-through
 
         case MQTTPROPERTY_TYPE_BINARY_DATA:
         case MQTTPROPERTY_TYPE_UTF_8_ENCODED_STRING:
-            free(prop_.value.data.data);
+            free(prop.value.data.data);
             break;
 
         default:
             // Nothing necessary
             break;
     }
+    std::memset(&prop, 0, sizeof(MQTTProperty));
 }
+
+property::~property() { free_c_value(prop_); }
 
 void property::copy(const MQTTProperty& cprop)
 {
@@ -150,17 +153,22 @@ void property::copy(const MQTTProperty& cprop)
     }
 }
 
+// Both assignment operators must release the memory we already own before
+// taking on the new value.
+
 property& property::operator=(const property& rhs)
 {
-    if (&rhs != this)
+    if (&rhs != this) {
+        free_c_value(prop_);
         copy(rhs.prop_);
-
+    }
     return *this;
 }
 
 property& property::operator=(property&& rhs)
 {
     if (&rhs != this) {
+        free_c_value(prop_);
         std::memcpy(&prop_, &rhs.prop_, sizeof(MQTTProperty));
         memset(&rhs.prop_, 0, sizeof(MQTTProperty));
     }
