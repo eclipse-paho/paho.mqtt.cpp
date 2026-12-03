@@ -169,6 +169,42 @@ TEST_CASE("thread_queue close", "[thread_queue]")
     REQUIRE(!que.try_get_until(&n, steady_clock::now() + 10ms));
 }
 
+TEST_CASE("thread_queue reopen", "[thread_queue]")
+{
+    thread_queue<int> que;
+
+    // Reopening a queue that isn't closed does nothing
+    que.put(1);
+    que.reopen();
+    REQUIRE(!que.closed());
+    REQUIRE(que.size() == 1);
+
+    que.close();
+    REQUIRE(que.closed());
+    REQUIRE_THROWS_AS(que.put(2), queue_closed);
+
+    // Reopened, it accepts items again, and keeps the ones it had
+    que.reopen();
+    REQUIRE(!que.closed());
+    REQUIRE(!que.done());
+
+    que.put(2);
+    REQUIRE(que.size() == 2);
+    REQUIRE(que.get() == 1);
+    REQUIRE(que.get() == 2);
+
+    // Clear then reopen gives an empty, open queue
+    que.put(3);
+    que.close();
+    que.clear();
+    que.reopen();
+    REQUIRE(que.empty());
+    REQUIRE(!que.closed());
+
+    int n;
+    REQUIRE(!que.try_get(&n));
+}
+
 TEST_CASE("thread_queue close_signals", "[thread_queue]")
 {
     thread_queue<int> que;

@@ -181,6 +181,15 @@ public:
         notEmptyCond_.notify_all();
     }
     /**
+     * Reopens a closed queue so that it accepts new items again.
+     * Any items still in the queue are kept. Call clear() first to discard
+     * them. This has no effect on a queue that is not closed.
+     */
+    void reopen() {
+        guard g{lock_};
+        closed_ = false;
+    }
+    /**
      * Determines if the queue is closed.
      * Once closed, the queue will not accept any new items, but receievers
      * will still be able to get any remaining items out of the queue until

@@ -189,6 +189,16 @@ private:
     /** A queue of messages for consumer API */
     consumer_queue_type que_;
 
+    /**
+     * Gets the consumer queue, if any, for use by the C library callbacks.
+     * Once created, the queue is not destroyed until the client is, so the
+     * pointer remains valid after the lock is released.
+     */
+    thread_queue<event>* consumer_queue() const {
+        guard g(lock_);
+        return que_.get();
+    }
+
     /** Callbacks from the C library */
     static void on_connected(void* context, char* cause);
     static void on_connection_lost(void* context, char* cause);

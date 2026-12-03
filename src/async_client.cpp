@@ -113,7 +113,7 @@ void async_client::on_connected(void* context, char* cause)
 
     callback* cb = cli->userCallback_;
     auto& connHandler = cli->connHandler_;
-    auto& que = cli->que_;
+    auto* que = cli->consumer_queue();
 
     if (cb || connHandler || que) {
         string cause_str = cause ? string{cause} : string{};
@@ -153,7 +153,7 @@ void async_client::on_connection_lost(void* context, char* cause)
 
     callback* cb = cli->userCallback_;
     auto& connLostHandler = cli->connLostHandler_;
-    auto& que = cli->que_;
+    auto* que = cli->consumer_queue();
 
     if (cb || connLostHandler || que) {
         string cause_str = cause ? string(cause) : string();
@@ -186,7 +186,7 @@ void async_client::on_disconnected(
     async_client* cli = static_cast<async_client*>(context);
 
     auto& disconnectedHandler = cli->disconnectedHandler_;
-    auto& que = cli->que_;
+    auto* que = cli->consumer_queue();
 
     if (disconnectedHandler || que) {
         properties props(*cprops);
@@ -216,7 +216,7 @@ int async_client::on_message_arrived(
 
     async_client* cli = static_cast<async_client*>(context);
     callback* cb = cli->userCallback_;
-    auto& que = cli->que_;
+    auto* que = cli->consumer_queue();
     auto& msgHandler = cli->msgHandler_;
 
     if (cb || que || msgHandler) {
@@ -892,7 +892,19 @@ void async_client::start_consuming()
     // TODO: Should we replace user callback?
     // userCallback_ = nullptr;
 
-    que_.reset(new thread_queue<event>);
+    // Once created, the queue is never replaced. A C library callback or a
+    // consumer thread could still be using a queue that was closed by
+    // stop_consuming(), so it is cleared and reopened instead.
+    {
+        guard g(lock_);
+        if (que_) {
+            que_->clear();
+            que_->reopen();
+        }
+        else {
+            que_.reset(new thread_queue<event>);
+        }
+    }
 
     int rc = MQTTAsync_setCallbacks(
         cli_, this, &async_client::on_connection_lost, &async_client::on_message_arrived,

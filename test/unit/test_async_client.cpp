@@ -22,6 +22,9 @@
  *******************************************************************************/
 #define UNIT_TESTS
 
+#include <atomic>
+#include <thread>
+
 #include "catch2_version.h"
 #include "mock_action_listener.h"
 #include "mock_callback.h"
@@ -1009,6 +1012,60 @@ TEST_CASE("async_client consumer timeout", "[client]")
     async_client cli{GOOD_SERVER_URI, CLIENT_ID};
     cli.start_consuming();
     cli.try_consume_message_until(std::chrono::steady_clock::now());
+}
+
+TEST_CASE("async_client consumer restart", "[client]")
+{
+    async_client cli{GOOD_SERVER_URI, CLIENT_ID};
+    REQUIRE(cli.consumer_closed());
+
+    SECTION("stop and restart")
+    {
+        cli.start_consuming();
+        REQUIRE(!cli.consumer_closed());
+
+        cli.stop_consuming();
+        REQUIRE(cli.consumer_closed());
+        REQUIRE(cli.consumer_done());
+
+        // Restarting gives an open, empty queue
+        cli.start_consuming();
+        REQUIRE(!cli.consumer_closed());
+        REQUIRE(0 == cli.consumer_queue_size());
+
+        event evt;
+        REQUIRE(!cli.try_consume_event(&evt));
+        cli.stop_consuming();
+    }
+
+    // A consumer blocked in the queue when it is closed must be able to
+    // finish with the queue, even if the consumer is restarted right away.
+    SECTION("restart with a blocked consumer")
+    {
+        for (int i = 0; i < 20; ++i) {
+            cli.start_consuming();
+
+            std::atomic<bool> started{false};
+            event evt;
+            std::thread thr([&] {
+                started = true;
+                evt = cli.consume_event();
+            });
+
+            while (!started) std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+            cli.stop_consuming();
+            cli.start_consuming();
+            cli.stop_consuming();
+
+            thr.join();
+            // A shutdown event: a disconnect that's neither of the others
+            REQUIRE(evt.is_any_disconnect());
+            REQUIRE(!evt.is_disconnected());
+            REQUIRE(!evt.is_connection_lost());
+        }
+    }
 }
 
 TEST_CASE("async_client consumer queue size", "[client]")
