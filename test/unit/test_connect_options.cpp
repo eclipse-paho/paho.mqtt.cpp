@@ -202,6 +202,87 @@ TEST_CASE("connect_options copy ctor", "[options]")
         REQUIRE(opts.get_properties().contains(property::SESSION_EXPIRY_INTERVAL));
         REQUIRE(opts.c_struct().connectProperties == &opts.get_properties().c_struct());
     }
+
+    SECTION("http headers")
+    {
+        orgOpts.set_http_headers({{"Sec-WebSocket-Protocol", "mqtt"}});
+
+        connect_options opts{orgOpts};
+
+        // The copy must point at its own header array, not the original's
+        const auto& copts = opts.c_struct();
+        REQUIRE(copts.httpHeaders != nullptr);
+        REQUIRE(copts.httpHeaders == opts.get_http_headers().c_arr());
+        REQUIRE(copts.httpHeaders != orgOpts.c_struct().httpHeaders);
+        REQUIRE(0 == strcmp("Sec-WebSocket-Protocol", copts.httpHeaders[0].name));
+        REQUIRE(0 == strcmp("mqtt", copts.httpHeaders[0].value));
+    }
+
+    SECTION("no http headers")
+    {
+        connect_options opts{orgOpts};
+        REQUIRE(opts.c_struct().httpHeaders == nullptr);
+    }
+}
+
+// ----------------------------------------------------------------------
+// Test copies of HTTP headers outliving the original object.
+// ----------------------------------------------------------------------
+
+TEST_CASE("connect_options http headers outlive original", "[options]")
+{
+    const name_value_collection HDRS{{"Sec-WebSocket-Protocol", "mqtt"}};
+
+    SECTION("builder finalize")
+    {
+        // finalize() returns a copy; the builder is destroyed at the end of
+        // the statement.
+        auto opts = connect_options_builder::ws().http_headers(HDRS).finalize();
+
+        const auto& copts = opts.c_struct();
+        REQUIRE(copts.httpHeaders == opts.get_http_headers().c_arr());
+        REQUIRE(0 == strcmp("mqtt", copts.httpHeaders[0].value));
+    }
+
+    SECTION("copy assignment")
+    {
+        connect_options opts;
+        {
+            connect_options orgOpts;
+            orgOpts.set_http_headers(HDRS);
+            opts = orgOpts;
+        }
+        const auto& copts = opts.c_struct();
+        REQUIRE(copts.httpHeaders == opts.get_http_headers().c_arr());
+        REQUIRE(0 == strcmp("mqtt", copts.httpHeaders[0].value));
+    }
+
+    SECTION("move constructor")
+    {
+        connect_options orgOpts;
+        orgOpts.set_http_headers(HDRS);
+
+        connect_options opts{std::move(orgOpts)};
+        REQUIRE(opts.c_struct().httpHeaders == opts.get_http_headers().c_arr());
+    }
+
+    SECTION("move assignment")
+    {
+        connect_options orgOpts;
+        orgOpts.set_http_headers(HDRS);
+
+        connect_options opts;
+        opts = std::move(orgOpts);
+        REQUIRE(opts.c_struct().httpHeaders == opts.get_http_headers().c_arr());
+    }
+
+    SECTION("headers cleared")
+    {
+        connect_options opts;
+        opts.set_http_headers(HDRS);
+        opts.set_http_headers(name_value_collection{});
+        REQUIRE(opts.c_struct().httpHeaders == nullptr);
+    }
 }
 
 // ----------------------------------------------------------------------

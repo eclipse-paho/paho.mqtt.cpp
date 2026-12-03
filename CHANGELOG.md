@@ -6,8 +6,9 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-# Unreleased
+# Unreleased (v1.7.0)
 
+- [#395](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/395) Fixed a use-after-free of WebSocket HTTP headers in copies of `connect_options`. A copied or moved object (including the result of `connect_options_builder::finalize()` and the copy made by `async_client::connect()`) kept pointing at the original object's header array, which the C library then read on every connect and reconnect.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
 - [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration 
 
