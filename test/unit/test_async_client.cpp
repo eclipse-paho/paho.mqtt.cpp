@@ -1169,6 +1169,80 @@ TEST_CASE("async_client reconnect", "[client]")
     cli.disconnect()->wait();
 }
 
+// The event consume functions throw if consuming wasn't started, rather
+// than dereferencing a null queue.
+
+TEST_CASE("async_client consume event without consumer", "[client]")
+{
+    async_client cli{GOOD_SERVER_URI, CLIENT_ID};
+    event evt;
+
+    const auto TEN_MS = std::chrono::milliseconds(10);
+
+    REQUIRE_THROWS_AS(cli.consume_event(), mqtt::exception);
+    REQUIRE_THROWS_AS(cli.try_consume_event(&evt), mqtt::exception);
+    REQUIRE_THROWS_AS(cli.try_consume_event_for(&evt, TEN_MS), mqtt::exception);
+    REQUIRE_THROWS_AS(cli.try_consume_event_for(TEN_MS), mqtt::exception);
+
+    auto until = std::chrono::steady_clock::now() + TEN_MS;
+    REQUIRE_THROWS_AS(cli.try_consume_event_until(&evt, until), mqtt::exception);
+    REQUIRE_THROWS_AS(cli.try_consume_event_until(until), mqtt::exception);
+}
+
+// The connect listener is called once per connect, even when a callback
+// is set, and isn't called again for an automatic reconnect. This uses a
+// second client with the same client ID to take over the session, which
+// makes the broker drop the first client so that it reconnects.
+
+TEST_CASE("async_client connect listener called once", "[client]")
+{
+    struct counter : public iaction_listener, public callback
+    {
+        std::atomic<int> nsuccess{0}, nfailure{0}, nconnected{0};
+        void on_success(const token&) override { ++nsuccess; }
+        void on_failure(const token&) override { ++nfailure; }
+        void connected(const string&) override { ++nconnected; }
+    };
+
+    const std::string ID{"test_async_client_connect_once"};
+
+    auto wait_until = [](auto pred) {
+        for (int i = 0; i < 100 && !pred(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        return pred();
+    };
+
+    counter cnt;
+    async_client cli{GOOD_SERVER_URI, ID};
+    cli.set_callback(cnt);
+
+    auto connOpts = connect_options_builder()
+                        .automatic_reconnect(std::chrono::seconds(1), std::chrono::seconds(2))
+                        .finalize();
+
+    cli.connect(connOpts, nullptr, cnt)->wait();
+    REQUIRE(wait_until([&] { return cnt.nconnected == 1; }));
+    REQUIRE(cnt.nsuccess == 1);
+
+    // Take over the session, then let the first client reconnect
+    {
+        async_client other{GOOD_SERVER_URI, ID};
+        other.connect()->wait();
+        REQUIRE(wait_until([&] { return !cli.is_connected(); }));
+        try {
+            other.disconnect()->wait();
+        }
+        catch (const mqtt::exception&) {
+        }
+    }
+
+    REQUIRE(wait_until([&] { return cnt.nconnected == 2 && cli.is_connected(); }));
+    REQUIRE(cnt.nsuccess == 1);
+    REQUIRE(cnt.nfailure == 0);
+
+    cli.disconnect()->wait();
+}
+
 TEST_CASE("async_client consumer timeout", "[client]")
 {
     // This just compiling shows #343 fixed.

@@ -36,6 +36,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     - `reconnect()` now returns a new token, which keeps the listener and user context of the previous connect token. Its `get_connect_response()` returns the response from the new connection, rather than the previous one.
     - `reconnect()` works after a manual `disconnect()`, including when automatic reconnect is enabled.
     - `reconnect()` now throws if the client is already connected. Before, it returned a token that never completed.
+- [#579](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/579) Fixed the connect listener being called twice for each successful connect. The C library completes the connect token, and the client's "connected" callback completed it again whenever a callback, connected handler or consumer was set. The token is now only completed there if it isn't already. As a result, the listener of the original `connect()` is no longer called again on each automatic reconnect; use `callback::connected()` or `set_connected_handler()` to be notified of those.
+- A successful completion of a token now clears any reason code and error message left from an earlier failure, so a token can no longer report success to its listener and then throw from `wait()`.
+- The event consume functions, `consume_event()`, `try_consume_event()`, and the event-returning `try_consume_event_for()` and `try_consume_event_until()`, now throw "Consumer not started" if consuming wasn't started, instead of dereferencing a null queue.
+- Added the missing definition of the `connect_data` copy constructor.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
 - [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration 
 

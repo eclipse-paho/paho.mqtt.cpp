@@ -401,6 +401,12 @@ connect_data::connect_data(string_ref userName, binary_ref password)
     set_password(std::move(password));
 }
 
+connect_data::connect_data(const connect_data& other)
+    : userName_(other.userName_), password_(other.password_)
+{
+    update_c_struct();
+}
+
 connect_data::connect_data(const MQTTAsync_connectData& cdata)
 {
     if (cdata.binarypwd.data && cdata.binarypwd.len > 0)

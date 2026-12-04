@@ -358,3 +358,30 @@ TEST_CASE("token wait for timeout", "[token]")
         FAIL("token::wait_until() should not throw on timeout");
     }
 }
+
+// ----------------------------------------------------------------------
+// A success after a failure clears the failure's reason code and message,
+// so the token doesn't report success to the listener but then throw
+// from wait().
+// ----------------------------------------------------------------------
+
+TEST_CASE("token success clears previous failure", "[token]")
+{
+    mqtt::token tok{TYPE, cli};
+
+    MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
+    data.code = MQTTASYNC_FAILURE;
+    data.reasonCode = MQTTREASONCODE_NOT_AUTHORIZED;
+    data.message = "Not authorized";
+
+    mock_async_client::fail5(&tok, &data);
+    REQUIRE(tok.get_reason_code() == ReasonCode::NOT_AUTHORIZED);
+    REQUIRE_THROWS_AS(tok.wait(), mqtt::exception);
+
+    // Complete without data, as for an automatic reconnect
+    mock_async_client::succeed(&tok, nullptr);
+    REQUIRE(tok.get_return_code() == MQTTASYNC_SUCCESS);
+    REQUIRE(tok.get_reason_code() == ReasonCode::SUCCESS);
+    REQUIRE(tok.get_error_message().empty());
+    REQUIRE_NOTHROW(tok.wait());
+}

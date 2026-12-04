@@ -584,6 +584,27 @@ TEST_CASE("connect_options password copy", "[options]")
 }
 
 // ----------------------------------------------------------------------
+// connect_data can be default-constructed and copied
+// ----------------------------------------------------------------------
+
+TEST_CASE("connect_data constructors", "[options]")
+{
+    connect_data empty;
+    REQUIRE(empty.get_user_name().empty());
+    REQUIRE(empty.get_password().empty());
+
+    connect_data org{USER, PASSWD};
+    connect_data cpy{org};
+
+    REQUIRE(USER == cpy.get_user_name());
+    REQUIRE(PASSWD == cpy.get_password().str());
+
+    // The copy's C struct points to its own data
+    org.set_user_name("other");
+    REQUIRE(USER == cpy.get_user_name());
+}
+
+// ----------------------------------------------------------------------
 // Test set/get of will options
 // ----------------------------------------------------------------------
 

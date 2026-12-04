@@ -98,8 +98,8 @@ async_client::~async_client() { MQTTAsync_destroy(&cli_); }
 //
 // Installed via MQTTAsync_setConnected()
 //
-// This is installed with the normal callbacks. It signals the client's
-// connect token then calls any registered callbacks.
+// This is installed with the normal callbacks. It calls the user callback
+// and connected handler, and queues a connected event for the consumer.
 void async_client::on_connected(void* context, char* cause)
 {
     if (!context)
@@ -107,8 +107,11 @@ void async_client::on_connected(void* context, char* cause)
 
     async_client* cli = static_cast<async_client*>(context);
 
+    // For connect() and reconnect(), the C library completes the token
+    // through its success callback before calling this, and an automatic
+    // reconnect leaves the previous connect token as it was.
     auto tok = cli->connTok_;
-    if (tok)
+    if (tok && !tok->is_complete())
         tok->on_success(nullptr);
 
     callback* cb = cli->userCallback_;
@@ -964,6 +967,9 @@ void async_client::stop_consuming()
 
 event async_client::consume_event()
 {
+    if (!que_)
+        throw mqtt::exception(-1, "Consumer not started");
+
     event evt;
     try {
         evt = que_->get();
@@ -976,6 +982,9 @@ event async_client::consume_event()
 
 bool async_client::try_consume_event(event* evt)
 {
+    if (!que_)
+        throw mqtt::exception(-1, "Consumer not started");
+
     bool res = false;
     try {
         res = que_->try_get(evt);

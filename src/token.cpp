@@ -113,6 +113,10 @@ void token::on_success(MQTTAsync_successData* rsp)
     unique_lock g(lock_);
     iaction_listener* listener = listener_;
 
+    // Clear anything left from an earlier failure
+    reasonCode_ = ReasonCode::SUCCESS;
+    errMsg_.clear();
+
     if (rsp) {
         msgId_ = rsp->token;
 
@@ -154,6 +158,10 @@ void token::on_success5(MQTTAsync_successData5* rsp)
 {
     unique_lock g(lock_);
     iaction_listener* listener = listener_;
+
+    // Clear anything left from an earlier failure
+    reasonCode_ = ReasonCode::SUCCESS;
+    errMsg_.clear();
     if (rsp) {
         msgId_ = rsp->token;
         reasonCode_ = ReasonCode(rsp->reasonCode);

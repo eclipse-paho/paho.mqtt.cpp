@@ -891,6 +891,9 @@ public:
      */
     template <typename Rep, class Period>
     event try_consume_event_for(const std::chrono::duration<Rep, Period>& relTime) {
+        if (!que_)
+            throw mqtt::exception(-1, "Consumer not started");
+
         event evt;
         try {
             que_->try_get_for(&evt, relTime);
@@ -930,6 +933,9 @@ public:
      */
     template <class Clock, class Duration>
     event try_consume_event_until(const std::chrono::time_point<Clock, Duration>& absTime) {
+        if (!que_)
+            throw mqtt::exception(-1, "Consumer not started");
+
         event evt;
         try {
             que_->try_get_until(&evt, absTime);
