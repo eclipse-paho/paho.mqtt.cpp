@@ -30,6 +30,7 @@
 #include "mqtt/message.h"
 #include "mqtt/response_options.h"
 #include "mqtt/token.h"
+#include "mqtt/topic.h"
 
 #define UNUSED(x) (void)(x)
 
@@ -621,6 +622,8 @@ delivery_token_ptr async_client::publish(
 
 delivery_token_ptr async_client::publish(const_message_ptr msg)
 {
+    msg->validate_topic();
+
     auto tok = delivery_token::create(*this, msg);
     add_token(tok);
 
@@ -644,6 +647,8 @@ delivery_token_ptr async_client::publish(
     const_message_ptr msg, void* userContext, iaction_listener& cb
 )
 {
+    msg->validate_topic();
+
     delivery_token_ptr tok = delivery_token::create(*this, msg, userContext, cb);
     add_token(tok);
 
@@ -672,6 +677,8 @@ token_ptr async_client::subscribe(
     const properties& props /*=properties()*/
 )
 {
+    validate_topic_filter(topicFilter);
+
     auto tok = token::create(token::Type::SUBSCRIBE, *this, topicFilter);
     tok->set_num_expected(0);  // Indicates non-array response for single val
     add_token(tok);
@@ -698,6 +705,8 @@ token_ptr async_client::subscribe(
     const properties& props /*=properties()*/
 )
 {
+    validate_topic_filter(topicFilter);
+
     auto tok = token::create(token::Type::SUBSCRIBE, *this, topicFilter, userContext, cb);
     tok->set_num_expected(0);
     add_token(tok);
@@ -726,6 +735,7 @@ token_ptr async_client::subscribe(
 )
 {
     size_t n = topicFilters->size();
+    validate_topic_filters(*topicFilters);
 
     if (n != qos.size())
         throw std::invalid_argument("Collection sizes don't match");
@@ -761,6 +771,7 @@ token_ptr async_client::subscribe(
 )
 {
     size_t n = topicFilters->size();
+    validate_topic_filters(*topicFilters);
 
     if (n != qos.size())
         throw std::invalid_argument("Collection sizes don't match");
@@ -793,6 +804,8 @@ token_ptr async_client::subscribe(
 token_ptr async_client::
     unsubscribe(const string& topicFilter, const properties& props /*=properties()*/)
 {
+    validate_topic_filter(topicFilter);
+
     auto tok = token::create(token::Type::UNSUBSCRIBE, *this, topicFilter);
     tok->set_num_expected(0);  // Indicates non-array response for single val
     add_token(tok);
@@ -815,6 +828,7 @@ token_ptr async_client::unsubscribe(
 )
 {
     size_t n = topicFilters->size();
+    validate_topic_filters(*topicFilters);
 
     auto tok = token::create(token::Type::UNSUBSCRIBE, *this, topicFilters);
     tok->set_num_expected(n);
@@ -839,6 +853,7 @@ token_ptr async_client::unsubscribe(
 )
 {
     size_t n = topicFilters->size();
+    validate_topic_filters(*topicFilters);
 
     auto tok = token::create(token::Type::UNSUBSCRIBE, *this, topicFilters, userContext, cb);
     tok->set_num_expected(n);
@@ -862,6 +877,8 @@ token_ptr async_client::unsubscribe(
     const properties& props /*=properties()*/
 )
 {
+    validate_topic_filter(topicFilter);
+
     auto tok = token::create(token::Type::UNSUBSCRIBE, *this, topicFilter, userContext, cb);
     add_token(tok);
 

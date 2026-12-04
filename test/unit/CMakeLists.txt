@@ -43,6 +43,7 @@ add_executable(unit_tests unit_tests.cpp
     test_message.cpp
     test_persistence.cpp
     test_properties.cpp
+    test_reason_code.cpp
     test_response_options.cpp
     test_string_collection.cpp
     test_subscribe_options.cpp

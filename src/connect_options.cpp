@@ -21,8 +21,46 @@
 #include "mqtt/connect_options.h"
 
 #include <cstring>
+#include <memory>
 
 namespace mqtt {
+
+// The longest string or binary field that can be sent in a CONNECT packet
+constexpr size_t MAX_FIELD_LEN = 65535;
+
+// Makes sure a field will fit in a CONNECT packet.
+template <typename T>
+static void validate_len(const buffer_ref<T>& buf, const char* what)
+{
+    if (!buf.empty() && buf.size() > MAX_FIELD_LEN)
+        throw exception(MQTTASYNC_FAILURE, string{what} + " is longer than 65535 bytes");
+}
+
+// Overwrites memory in a way that the compiler can't optimize away.
+static void secure_zero(void* p, size_t n)
+{
+    auto vp = static_cast<volatile unsigned char*>(p);
+    while (n--) *vp++ = 0;
+}
+
+// Makes a private copy of a password, in a buffer that is cleared when the
+// last reference to it is released. This keeps the password from lingering
+// in freed memory after the options (and any copies of them) are gone.
+static binary_ref secure_copy(const void* data, size_t n)
+{
+    auto deleter = [](const binary* p) {
+        auto q = const_cast<binary*>(p);
+        secure_zero(&(*q)[0], q->size());
+        delete q;
+    };
+    auto pwd = new binary{static_cast<const char*>(data), n};
+    return binary_ref{std::shared_ptr<const binary>(pwd, deleter)};
+}
+
+static binary_ref secure_copy(const binary_ref& pwd)
+{
+    return pwd.empty() ? pwd : secure_copy(pwd.data(), pwd.size());
+}
 
 /////////////////////////////////////////////////////////////////////////////
 
@@ -224,13 +262,15 @@ void connect_options::set_will(will_options&& will)
 
 void connect_options::set_user_name(string_ref userName)
 {
+    validate_len(userName, "User name");
     userName_ = std::move(userName);
     opts_.username = c_str(userName_);
 }
 
 void connect_options::set_password(binary_ref password)
 {
-    password_ = std::move(password);
+    validate_len(password, "Password");
+    password_ = secure_copy(password);
 
     if (password_.empty()) {
         opts_.binarypwd.len = 0;
@@ -351,17 +391,23 @@ void connect_options::set_https_proxy(const string& httpsProxy)
 /////////////////////////////////////////////////////////////////////////////
 // connect_data
 
-connect_data::connect_data(string_ref userName) : userName_(userName) { update_c_struct(); }
+connect_data::connect_data() {}
+
+connect_data::connect_data(string_ref userName) { set_user_name(std::move(userName)); }
 
 connect_data::connect_data(string_ref userName, binary_ref password)
-    : userName_(userName), password_(password)
 {
-    update_c_struct();
+    set_user_name(std::move(userName));
+    set_password(std::move(password));
 }
 
 connect_data::connect_data(const MQTTAsync_connectData& cdata)
-    : password_((char*)cdata.binarypwd.data, size_t(cdata.binarypwd.len))
 {
+    if (cdata.binarypwd.data && cdata.binarypwd.len > 0)
+        password_ = secure_copy(cdata.binarypwd.data, size_t(cdata.binarypwd.len));
+    else
+        password_ = binary_ref{binary{}};
+
     if (cdata.username)
         userName_ = string_ref(cdata.username, strlen(cdata.username));
     update_c_struct();
@@ -393,13 +439,15 @@ connect_data& connect_data::operator=(const connect_data& rhs)
 
 void connect_data::set_user_name(string_ref userName)
 {
+    validate_len(userName, "User name");
     userName_ = std::move(userName);
     update_c_struct();
 }
 
 void connect_data::set_password(binary_ref password)
 {
-    password_ = std::move(password);
+    validate_len(password, "Password");
+    password_ = secure_copy(password);
     update_c_struct();
 }
 

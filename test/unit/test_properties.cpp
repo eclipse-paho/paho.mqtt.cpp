@@ -847,3 +847,19 @@ TEST_CASE("properties copy and move", "[properties]")
         REQUIRE(0 == orgProps.size());
     }
 }
+
+// String and binary properties are sent with 16-bit lengths, so anything
+// longer must be rejected.
+
+TEST_CASE("property length limits", "[property]")
+{
+    const std::string MAX_STR(65535, 'x'), LONG_STR(65536, 'x');
+
+    property prop{property::CONTENT_TYPE, MAX_STR};
+    REQUIRE(prop.c_struct().value.data.len == 65535);
+
+    REQUIRE_THROWS_AS((property{property::CONTENT_TYPE, LONG_STR}), mqtt::exception);
+    REQUIRE_THROWS_AS((property{property::CORRELATION_DATA, LONG_STR}), mqtt::exception);
+    REQUIRE_THROWS_AS((property{property::USER_PROPERTY, LONG_STR, "val"}), mqtt::exception);
+    REQUIRE_THROWS_AS((property{property::USER_PROPERTY, "name", LONG_STR}), mqtt::exception);
+}

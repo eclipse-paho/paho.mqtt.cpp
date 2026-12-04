@@ -19,6 +19,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
     - A search stopped early when it reached a filter that had been removed (but not pruned). For example, with filters "a/+" and "a/#", after removing "a/#", the topic "a/x" matched nothing.
 - Fixed `topic_matcher::empty()`, which did not compile. It now also reports a collection as empty when all its filters were removed, even if it has not been pruned.
 - `topic_matcher::remove()` now moves the value out of the collection, rather than copying it, so it works with move-only types.
+- `to_string(ReasonCode)` and `operator<<(std::ostream&, ReasonCode)` no longer crash on a reason code that the C library doesn't recognize, such as a non-standard code from a server. They return "Unknown reason code (0x..)" instead.
+- Fixed a buffer over-read of the TLS ALPN protocol list. The wire-format buffer passed to the C library is now NUL-terminated. `ssl_options::set_alpn_protos()` now throws an `mqtt::exception` for a protocol name that is empty, longer than 255 bytes, or contains a NUL.
+- Topics are now validated before they are passed to the C library, which writes their length as 16 bits and treats them as NUL-terminated strings. These throw an `mqtt::exception`:
+    - Publishing to a topic that contains a NUL character (`MQTTASYNC_TOPICNAME_TRUNCATED`), which was silently truncated and published to a different topic.
+    - Publishing to a topic that is longer than 65535 bytes, contains a wildcard ('+' or '#'), or is empty without a Topic Alias property. The reason code in the exception is `TOPIC_NAME_INVALID`.
+    - Subscribing or unsubscribing with a topic filter that contains a NUL or is longer than 65535 bytes. The reason code is `TOPIC_FILTER_INVALID`.
+- Added public topic validation functions in `topic.h`: `validate_topic_name()`, `validate_topic_filter()` and `validate_topic_filters()`, along with `MAX_TOPIC_LEN`. Added `message::validate_topic()`, which also allows an empty topic when the message has a Topic Alias. These are the checks the client now applies before publishing, subscribing and unsubscribing.
+- Fields that would be sent with a truncated length now throw an `mqtt::exception`: a message payload of 2 GiB or more; a user name, password, will topic or will payload longer than 65535 bytes; and a v5 string or binary property longer than 65535 bytes. A will topic that contains a NUL character is also rejected.
+- Passwords are cleared from memory when they are no longer used. `connect_options` and `connect_data` keep a private copy of the password, shared by their copies, which is zeroed when the last of them is destroyed. `ssl_options` zeroes the private key password when it is destroyed or replaced.
+- Restored the definition of the `connect_data` default constructor, which was declared but missing since v1.5.0, so code using it failed to link.
+- Documented that TLS hostname verification is off by default, and that it should be turned on with `ssl_options::set_verify(true)` or `ssl_options_builder::verify()` for most applications. The `ssl_publish` example now turns it on. The default is expected to change in a future major release.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
 - [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration 
 

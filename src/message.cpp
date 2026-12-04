@@ -18,10 +18,12 @@
 
 #include "mqtt/message.h"
 
+#include <climits>
 #include <cstring>
 #include <utility>
 
 #include "mqtt/export.h"
+#include "mqtt/topic.h"
 
 namespace mqtt {
 
@@ -113,6 +115,10 @@ void message::clear_payload()
 
 void message::set_payload(binary_ref payload)
 {
+    // The C library holds the payload length in an int
+    if (payload && payload.size() > size_t(INT_MAX))
+        throw exception(MQTTASYNC_FAILURE, "Payload is too large");
+
     payload_ = std::move(payload);
 
     if (payload_.empty()) {
@@ -123,6 +129,17 @@ void message::set_payload(binary_ref payload)
         msg_.payload = const_cast<binary_ref::value_type*>(payload_.data());
         msg_.payloadlen = int(payload_.length());
     }
+}
+
+void message::validate_topic() const
+{
+    const auto& topic = get_topic();
+
+    // An empty topic is allowed with a Topic Alias
+    if (topic.empty() && props_.contains(property::TOPIC_ALIAS))
+        return;
+
+    validate_topic_name(topic);
 }
 
 /////////////////////////////////////////////////////////////////////////////

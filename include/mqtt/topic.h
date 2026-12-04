@@ -24,12 +24,13 @@
 #ifndef __mqtt_topic_h
 #define __mqtt_topic_h
 
-#include <vector>
 #include <variant>
+#include <vector>
 
 #include "MQTTAsync.h"
 #include "mqtt/delivery_token.h"
 #include "mqtt/message.h"
+#include "mqtt/string_collection.h"
 #include "mqtt/subscribe_options.h"
 #include "mqtt/types.h"
 
@@ -269,6 +270,60 @@ public:
      */
     string to_string() const;
 };
+
+/////////////////////////////////////////////////////////////////////////////
+//  						Topic Validation
+/////////////////////////////////////////////////////////////////////////////
+
+/**
+ * The maximum length of a topic name or filter, in bytes.
+ *
+ * Strings in MQTT packets are sent with a 16-bit length.
+ */
+constexpr size_t MAX_TOPIC_LEN = 65535;
+
+/**
+ * Checks that a string is a valid topic name, which can be used to publish
+ * a message.
+ *
+ * A topic name must not be empty, must be no longer than @ref
+ * MAX_TOPIC_LEN bytes, and must not contain a NUL character or the
+ * wildcards '+' or '#'.
+ *
+ * To check the topic of a message that might use a Topic Alias (MQTT v5),
+ * see @ref message::validate_topic().
+ *
+ * @param topic The topic name to check.
+ * @throw exception If the topic name is invalid. The return code is
+ *  	  @em MQTTASYNC_TOPICNAME_TRUNCATED if it contains a NUL, or
+ *  	  @em MQTTASYNC_FAILURE otherwise. The reason code is
+ *  	  @em TOPIC_NAME_INVALID.
+ */
+void validate_topic_name(const string& topic);
+/**
+ * Checks that a string can be sent as a topic filter, to subscribe or
+ * unsubscribe.
+ *
+ * The filter must be no longer than @ref MAX_TOPIC_LEN bytes and must not
+ * contain a NUL character. This does not check the placement of
+ * wildcards; the server does that.
+ *
+ * @param filter The topic filter to check.
+ * @throw exception If the filter is invalid. The return code is
+ *  	  @em MQTTASYNC_TOPICNAME_TRUNCATED if it contains a NUL, or
+ *  	  @em MQTTASYNC_FAILURE otherwise. The reason code is
+ *  	  @em TOPIC_FILTER_INVALID.
+ */
+void validate_topic_filter(const string& filter);
+/**
+ * Checks that a collection of strings can be sent as topic filters, to
+ * subscribe or unsubscribe.
+ *
+ * @param filters The topic filters to check.
+ * @throw exception If any of the filters is invalid. See
+ *  	  @ref validate_topic_filter().
+ */
+void validate_topic_filters(const string_collection& filters);
 
 /////////////////////////////////////////////////////////////////////////////
 }  // namespace mqtt

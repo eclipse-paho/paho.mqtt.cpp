@@ -421,3 +421,24 @@ TEST_CASE("builder", "[message]")
     REQUIRE(c_struct.retained != 0);
     REQUIRE(DFLT_DUP == (c_struct.dup != 0));
 }
+
+// ----------------------------------------------------------------------
+// Test validating the topic of a message
+// ----------------------------------------------------------------------
+
+TEST_CASE("message validate topic", "[message]")
+{
+    REQUIRE_NOTHROW(message{"a/b", "payload"}.validate_topic());
+
+    REQUIRE_THROWS_AS(message("a/#", "payload").validate_topic(), mqtt::exception);
+    REQUIRE_THROWS_AS(message("", "payload").validate_topic(), mqtt::exception);
+
+    // An empty topic is allowed with a Topic Alias
+    message msg{"", "payload"};
+    msg.set_properties({{property::TOPIC_ALIAS, 1}});
+    REQUIRE_NOTHROW(msg.validate_topic());
+
+    // ...but the alias doesn't excuse an otherwise invalid topic
+    msg.set_topic("a/+");
+    REQUIRE_THROWS_AS(msg.validate_topic(), mqtt::exception);
+}

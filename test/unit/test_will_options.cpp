@@ -364,3 +364,27 @@ TEST_CASE("will_options set_payload", "[options]")
     REQUIRE(0 == c_struct.payload.len);
     REQUIRE(c_struct.payload.data != nullptr);
 }
+
+// ----------------------------------------------------------------------
+// The will topic and payload are sent with 16-bit lengths, and the topic
+// is passed to the C library as a NUL-terminated string.
+// ----------------------------------------------------------------------
+
+TEST_CASE("will_options rejects invalid fields", "[options]")
+{
+    will_options opts{TOPIC, PAYLOAD, QOS, RETAINED};
+
+    REQUIRE_THROWS_AS(opts.set_topic(std::string{"a\0b", 3}), mqtt::exception);
+    REQUIRE_THROWS_AS(opts.set_topic(std::string(65536, 'x')), mqtt::exception);
+    REQUIRE_THROWS_AS(opts.set_payload(std::string(65536, 'x')), mqtt::exception);
+
+    // The previous values are kept
+    REQUIRE(TOPIC == opts.get_topic());
+    REQUIRE(PAYLOAD == opts.get_payload_str());
+
+    // The maximum lengths are OK
+    opts.set_topic(std::string(65535, 'x'));
+    opts.set_payload(std::string(65535, 'y'));
+    REQUIRE(65535 == opts.get_topic().length());
+    REQUIRE(65535 == opts.c_struct().payload.len);
+}

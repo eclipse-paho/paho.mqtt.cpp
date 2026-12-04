@@ -533,6 +533,57 @@ TEST_CASE("connect_options set_long_user", "[options]")
 }
 
 // ----------------------------------------------------------------------
+// The user name and password are sent with 16-bit lengths, so anything
+// longer must be rejected.
+// ----------------------------------------------------------------------
+
+TEST_CASE("connect_options user and password length limits", "[options]")
+{
+    connect_options opts{USER, PASSWD};
+
+    REQUIRE_THROWS_AS(opts.set_user_name(std::string(65536, 'x')), mqtt::exception);
+    REQUIRE_THROWS_AS(opts.set_password(std::string(65536, 'x')), mqtt::exception);
+
+    // The previous values are kept
+    REQUIRE(USER == opts.get_user_name());
+    REQUIRE(PASSWD == opts.get_password_str());
+
+    // The maximum length is OK
+    opts.set_user_name(std::string(65535, 'x'));
+    opts.set_password(std::string(65535, 'y'));
+    REQUIRE(65535 == opts.get_user_name().length());
+    REQUIRE(65535 == opts.c_struct().binarypwd.len);
+
+    connect_data data;
+    REQUIRE_THROWS_AS(data.set_user_name(std::string(65536, 'x')), mqtt::exception);
+    REQUIRE_THROWS_AS(data.set_password(std::string(65536, 'x')), mqtt::exception);
+}
+
+// ----------------------------------------------------------------------
+// The options keep a private copy of the password, which is shared by
+// copies of the options.
+// ----------------------------------------------------------------------
+
+TEST_CASE("connect_options password copy", "[options]")
+{
+    binary_ref pwd{PASSWD};
+
+    connect_options opts;
+    opts.set_password(pwd);
+
+    REQUIRE(PASSWD == opts.get_password_str());
+    REQUIRE(opts.get_password().ptr() != pwd.ptr());
+
+    connect_options cpy{opts};
+    REQUIRE(cpy.get_password().ptr() == opts.get_password().ptr());
+
+    connect_data data;
+    data.set_password(pwd);
+    REQUIRE(PASSWD == data.get_password().str());
+    REQUIRE(data.get_password().ptr() != pwd.ptr());
+}
+
+// ----------------------------------------------------------------------
 // Test set/get of will options
 // ----------------------------------------------------------------------
 

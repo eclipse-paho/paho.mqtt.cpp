@@ -123,6 +123,8 @@ int main(int argc, char* argv[])
     auto sslopts = mqtt::ssl_options_builder()
                        .trust_store(TRUST_STORE)
                        .key_store(KEY_STORE)
+                       // Check that the server certificate matches the host name
+                       .verify()
                        .error_handler([](const std::string& msg) {
                            std::cerr << "SSL Error: " << msg << std::endl;
                        })

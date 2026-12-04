@@ -283,3 +283,74 @@ TEST_CASE("topic filter to_string", "[topic_filter]")
     REQUIRE(topic_filter{"some/+/filter"}.to_string() == "some/+/filter");
     REQUIRE(topic_filter{"some/topic/#"}.to_string() == "some/topic/#");
 }
+
+/////////////////////////////////////////////////////////////////////////////
+// Topic validation
+
+// Gets the error code thrown by an operation, or 0 if it didn't throw.
+template <typename Op>
+static int thrown_code(Op op)
+{
+    try {
+        op();
+    }
+    catch (const mqtt::exception& ex) {
+        return ex.get_return_code();
+    }
+    return MQTTASYNC_SUCCESS;
+}
+
+TEST_CASE("validate topic name", "[topic]")
+{
+    auto code = [](const std::string& s) {
+        return thrown_code([&] { validate_topic_name(s); });
+    };
+
+    REQUIRE(code("a/b/c") == MQTTASYNC_SUCCESS);
+    REQUIRE(code("/") == MQTTASYNC_SUCCESS);
+    REQUIRE(code(std::string(MAX_TOPIC_LEN, 'x')) == MQTTASYNC_SUCCESS);
+
+    REQUIRE(code(std::string{"a\0b", 3}) == MQTTASYNC_TOPICNAME_TRUNCATED);
+    REQUIRE(code(std::string(MAX_TOPIC_LEN + 1, 'x')) == MQTTASYNC_FAILURE);
+    REQUIRE(code("") == MQTTASYNC_FAILURE);
+    REQUIRE(code("a/+/c") == MQTTASYNC_FAILURE);
+    REQUIRE(code("a/#") == MQTTASYNC_FAILURE);
+
+    try {
+        validate_topic_name("a/#");
+        FAIL("Expected an exception");
+    }
+    catch (const mqtt::exception& ex) {
+        REQUIRE(ex.get_reason_code() == ReasonCode::TOPIC_NAME_INVALID);
+    }
+}
+
+TEST_CASE("validate topic filter", "[topic]")
+{
+    auto code = [](const std::string& s) {
+        return thrown_code([&] { validate_topic_filter(s); });
+    };
+
+    REQUIRE(code("a/b/c") == MQTTASYNC_SUCCESS);
+    REQUIRE(code("a/+/#") == MQTTASYNC_SUCCESS);
+    REQUIRE(code(std::string(MAX_TOPIC_LEN, 'x')) == MQTTASYNC_SUCCESS);
+
+    REQUIRE(code(std::string{"a\0b", 3}) == MQTTASYNC_TOPICNAME_TRUNCATED);
+    REQUIRE(code(std::string(MAX_TOPIC_LEN + 1, 'x')) == MQTTASYNC_FAILURE);
+
+    try {
+        validate_topic_filter(std::string{"a\0b", 3});
+        FAIL("Expected an exception");
+    }
+    catch (const mqtt::exception& ex) {
+        REQUIRE(ex.get_reason_code() == ReasonCode::TOPIC_FILTER_INVALID);
+    }
+
+    string_collection good{"a/#", "b/+/c"};
+    REQUIRE(thrown_code([&] { validate_topic_filters(good); }) == MQTTASYNC_SUCCESS);
+
+    string_collection bad{"a/#", std::string{"b\0c", 3}};
+    REQUIRE(thrown_code([&] {
+                validate_topic_filters(bad);
+            }) == MQTTASYNC_TOPICNAME_TRUNCATED);
+}

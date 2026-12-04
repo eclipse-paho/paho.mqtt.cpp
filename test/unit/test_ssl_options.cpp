@@ -365,6 +365,54 @@ TEST_CASE("ssl_options set user", "[options]")
 }
 
 // ----------------------------------------------------------------------
+// The ALPN wire buffer must be NUL-terminated (not counted in the length),
+// and invalid protocol names must be rejected.
+// ----------------------------------------------------------------------
+
+TEST_CASE("ssl_options alpn protos", "[options]")
+{
+    mqtt::ssl_options opts;
+    opts.set_alpn_protos({ALPN0, ALPN1});
+
+    const size_t n = ALPN0.length() + ALPN1.length() + 2;
+    REQUIRE(opts.c_struct().protos_len == n);
+    REQUIRE(opts.c_struct().protos[n] == 0);
+
+    SECTION("copy keeps terminator")
+    {
+        mqtt::ssl_options cpy{opts};
+        const auto& c_cpy = cpy.c_struct();
+        REQUIRE(c_cpy.protos_len == n);
+        REQUIRE(c_cpy.protos[n] == 0);
+
+        auto protos = cpy.get_alpn_protos();
+        REQUIRE(2 == protos.size());
+        REQUIRE(ALPN0 == protos[0]);
+        REQUIRE(ALPN1 == protos[1]);
+    }
+
+    SECTION("max length name")
+    {
+        std::string name(255, 'x');
+        opts.set_alpn_protos({name});
+        REQUIRE(opts.c_struct().protos_len == 256);
+        REQUIRE(opts.c_struct().protos[0] == 255);
+        REQUIRE(opts.get_alpn_protos() == std::vector<std::string>{name});
+    }
+
+    SECTION("invalid names are rejected")
+    {
+        REQUIRE_THROWS_AS(opts.set_alpn_protos({ALPN0, ""}), mqtt::exception);
+        REQUIRE_THROWS_AS(opts.set_alpn_protos({std::string(256, 'x')}), mqtt::exception);
+        REQUIRE_THROWS_AS(opts.set_alpn_protos({std::string("mq\0tt", 5)}), mqtt::exception);
+
+        // The previous value is kept
+        REQUIRE(opts.get_alpn_protos().size() == 2);
+        REQUIRE(opts.c_struct().protos_len == n);
+    }
+}
+
+// ----------------------------------------------------------------------
 // Test if empty strings gives nullptr opts
 // ----------------------------------------------------------------------
 

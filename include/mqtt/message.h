@@ -332,6 +332,16 @@ public:
             throw exception(MQTTASYNC_BAD_QOS, "Bad QoS");
     }
     /**
+     * Checks that the message has a topic that can be published.
+     *
+     * The topic must be a valid topic name (see @ref validate_topic_name()),
+     * except that it can be empty if the message has a Topic Alias property
+     * (MQTT v5).
+     *
+     * @throw exception If the topic is invalid.
+     */
+    void validate_topic() const;
+    /**
      * Whether or not the publish message should be retained by the broker.
      * @param retained @em true if the message should be retained by the
      *  			   broker, @em false if not.

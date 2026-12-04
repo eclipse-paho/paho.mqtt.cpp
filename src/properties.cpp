@@ -20,6 +20,13 @@
 
 namespace mqtt {
 
+// String and binary properties are sent with a 16-bit length
+static void validate_len(const string_ref& s)
+{
+    if (s && s.size() > 65535)
+        throw exception(MQTTASYNC_FAILURE, "Property value is longer than 65535 bytes");
+}
+
 PAHO_MQTTPP_EXPORT const std::map<property::code, std::string_view> property::TYPE_NAME{
     {PAYLOAD_FORMAT_INDICATOR, "PayloadFormatIndicator"},
     {MESSAGE_EXPIRY_INTERVAL, "MessageExpiryInterval"},
@@ -77,6 +84,7 @@ property::property(code c, int32_t val)
 
 property::property(code c, string_ref val)
 {
+    validate_len(val);
     prop_.identifier = ::MQTTPropertyCodes(c);
 
     size_t n = val.size();
@@ -87,6 +95,8 @@ property::property(code c, string_ref val)
 
 property::property(code c, string_ref name, string_ref val)
 {
+    validate_len(name);
+    validate_len(val);
     prop_.identifier = MQTTPropertyCodes(c);
 
     size_t n = name.size();

@@ -117,12 +117,23 @@ will_options& will_options::operator=(will_options&& rhs)
 
 void will_options::set_topic(string_ref top)
 {
+    if (top) {
+        if (top.str().find('\0') != string::npos)
+            throw exception(
+                MQTTASYNC_TOPICNAME_TRUNCATED, "Will topic contains a NUL character"
+            );
+        if (top.size() > 65535)
+            throw exception(MQTTASYNC_FAILURE, "Will topic is longer than 65535 bytes");
+    }
     topic_ = top ? std::move(top) : string_ref(string());
     opts_.topicName = topic_.c_str();
 }
 
 void will_options::set_payload(binary_ref msg)
 {
+    if (msg && msg.size() > 65535)
+        throw exception(MQTTASYNC_FAILURE, "Will payload is longer than 65535 bytes");
+
     // The C struct payload must not be nullptr for will options
     payload_ = msg ? std::move(msg) : binary_ref(binary());
 

@@ -42,6 +42,14 @@ namespace mqtt {
 
 /**
  * Holds the set of SSL options for connection.
+ *
+ * @note By default, the client does @em not check that the server's
+ * certificate matches the host name that it connected to. It only checks
+ * that the certificate was signed by a trusted CA. This means that any
+ * server with a certificate from a trusted CA could impersonate the
+ * intended one. For most applications, turn on hostname verification with
+ * `set_verify(true)` or `ssl_options_builder::verify()`. The default is
+ * expected to change in a future major release.
  */
 class ssl_options
 {
@@ -192,6 +200,11 @@ public:
      */
     ssl_options(ssl_options&& opt);
     /**
+     * Destructor.
+     * This clears the private key password from memory.
+     */
+    ~ssl_options();
+    /**
      * Copy assignment.
      * @param opt The other options to copy.
      * @return A reference to this object.
@@ -316,6 +329,11 @@ public:
     /**
      * Sets whether it should carry out post-connect checks, including that
      * a certificate matches the given host name.
+     *
+     * This is off by default, but should be turned on for most
+     * applications. Without it, the client accepts a certificate from a
+     * trusted CA that was issued for any host name.
+     *
      * @param v Whether it should carry out post-connect checks.
      */
     void set_verify(bool v) { opts_.verify = to_int(v); }
@@ -357,7 +375,9 @@ public:
      * Sets the list of supported ALPN protocols.
      * See:
      * https://www.openssl.org/docs/man1.1.0/man3/SSL_CTX_set_alpn_protos.html
-     * @param protos The list of ALPN protocols to be negotiated.
+     * @param protos The list of ALPN protocols to be negotiated. Each name
+     *  			  must be 1-255 bytes long and not contain a NUL.
+     * @throw exception If any of the names is invalid.
      */
     void set_alpn_protos(const std::vector<string>& protos);
 };
@@ -467,6 +487,11 @@ public:
     /**
      * Sets whether it should carry out post-connect checks, including that
      * a certificate matches the given host name.
+     *
+     * This is off by default, but should be turned on for most
+     * applications. Without it, the client accepts a certificate from a
+     * trusted CA that was issued for any host name.
+     *
      * @param on Whether it should carry out post-connect checks.
      */
     auto verify(bool on = true) -> self& {

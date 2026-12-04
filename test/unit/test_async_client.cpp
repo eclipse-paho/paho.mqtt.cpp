@@ -1006,6 +1006,97 @@ TEST_CASE("async_client unsubscribe many topics 3 args failure", "[client]")
     REQUIRE(MQTTASYNC_DISCONNECTED == return_code);
 }
 
+// Invalid topics are rejected before anything is passed to the C library,
+// so these checks work on a client that is not connected.
+
+TEST_CASE("async_client rejects invalid topics", "[client]")
+{
+    async_client cli{GOOD_SERVER_URI, CLIENT_ID};
+    REQUIRE(!cli.is_connected());
+
+    // Runs the operation and returns the error code that it threw
+    auto return_code = [](auto op) {
+        try {
+            op();
+        }
+        catch (const mqtt::exception& ex) {
+            return ex.get_return_code();
+        }
+        return int(MQTTASYNC_SUCCESS);
+    };
+
+    const std::string NUL_TOPIC{"tenant/a\0/x", 12};
+    const std::string LONG_TOPIC(65536, 'x');
+
+    SECTION("publish")
+    {
+        auto pub = [&](const std::string& top) {
+            return return_code([&] { cli.publish(message::create(top, PAYLOAD)); });
+        };
+
+        REQUIRE(pub(NUL_TOPIC) == MQTTASYNC_TOPICNAME_TRUNCATED);
+        REQUIRE(pub(LONG_TOPIC) == MQTTASYNC_FAILURE);
+        REQUIRE(pub("a/+/b") == MQTTASYNC_FAILURE);
+        REQUIRE(pub("a/#") == MQTTASYNC_FAILURE);
+        REQUIRE(pub("") == MQTTASYNC_FAILURE);
+
+        // These are valid, so fail only because we're not connected
+        REQUIRE(pub(TOPIC) == MQTTASYNC_DISCONNECTED);
+        REQUIRE(pub(std::string(65535, 'x')) == MQTTASYNC_DISCONNECTED);
+
+        // An empty topic is OK with a Topic Alias
+        auto msg = message::create("", PAYLOAD);
+        msg->set_properties({{property::TOPIC_ALIAS, 1}});
+        REQUIRE(return_code([&] { cli.publish(msg); }) == MQTTASYNC_DISCONNECTED);
+
+        // With a listener
+        mock_action_listener listener;
+        REQUIRE(return_code([&] {
+                    cli.publish(message::create(NUL_TOPIC, PAYLOAD), nullptr, listener);
+                }) == MQTTASYNC_TOPICNAME_TRUNCATED);
+
+        // The reason code says what's wrong
+        try {
+            cli.publish(message::create("a/#", PAYLOAD));
+            FAIL("Expected an exception");
+        }
+        catch (const mqtt::exception& ex) {
+            REQUIRE(ex.get_reason_code() == ReasonCode::TOPIC_NAME_INVALID);
+        }
+    }
+
+    SECTION("subscribe")
+    {
+        REQUIRE(return_code([&] {
+                    cli.subscribe(NUL_TOPIC, GOOD_QOS);
+                }) == MQTTASYNC_TOPICNAME_TRUNCATED);
+        REQUIRE(return_code([&] {
+                    cli.subscribe(LONG_TOPIC, GOOD_QOS);
+                }) == MQTTASYNC_FAILURE);
+
+        auto coll = string_collection::create({"a/#", NUL_TOPIC});
+        iasync_client::qos_collection qos{0, 0};
+        REQUIRE(return_code([&] {
+                    cli.subscribe(coll, qos);
+                }) == MQTTASYNC_TOPICNAME_TRUNCATED);
+
+        // Wildcards are fine in filters
+        REQUIRE(return_code([&] {
+                    cli.subscribe("a/+/#", GOOD_QOS);
+                }) == MQTTASYNC_DISCONNECTED);
+    }
+
+    SECTION("unsubscribe")
+    {
+        REQUIRE(return_code([&] {
+                    cli.unsubscribe(NUL_TOPIC);
+                }) == MQTTASYNC_TOPICNAME_TRUNCATED);
+
+        auto coll = string_collection::create({"a/#", LONG_TOPIC});
+        REQUIRE(return_code([&] { cli.unsubscribe(coll); }) == MQTTASYNC_FAILURE);
+    }
+}
+
 TEST_CASE("async_client consumer timeout", "[client]")
 {
     // This just compiling shows #343 fixed.

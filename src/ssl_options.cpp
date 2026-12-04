@@ -23,6 +23,17 @@
 
 namespace mqtt {
 
+// Clears the contents of a string, including any unused capacity, in a way
+// that the compiler can't optimize away. This is used for secrets, like
+// passwords, so that they don't linger in freed memory.
+static void secure_clear(string& s)
+{
+    s.resize(s.capacity());
+    auto vp = reinterpret_cast<volatile char*>(&s[0]);
+    for (size_t i = 0; i < s.size(); ++i) vp[i] = 0;
+    s.clear();
+}
+
 /////////////////////////////////////////////////////////////////////////////
 
 ssl_options::ssl_options(
@@ -88,6 +99,8 @@ ssl_options::ssl_options(ssl_options&& other)
     update_c_struct();
 }
 
+ssl_options::~ssl_options() { secure_clear(privateKeyPassword_); }
+
 void ssl_options::update_c_struct()
 {
     opts_.trustStore = c_str(trustStore_);
@@ -115,9 +128,10 @@ void ssl_options::update_c_struct()
         opts_.ssl_psk_context = nullptr;
     }
 
+    // The protocol buffer has a trailing NUL that is not part of the length
     if (!protos_.empty()) {
         opts_.protos = protos_.data();
-        opts_.protos_len = unsigned(protos_.size());
+        opts_.protos_len = unsigned(protos_.size() - 1);
     }
     else {
         opts_.protos = nullptr;
@@ -187,6 +201,7 @@ ssl_options& ssl_options::operator=(const ssl_options& rhs)
     trustStore_ = rhs.trustStore_;
     keyStore_ = rhs.keyStore_;
     privateKey_ = rhs.privateKey_;
+    secure_clear(privateKeyPassword_);
     privateKeyPassword_ = rhs.privateKeyPassword_;
     caPath_ = rhs.caPath_;
     enabledCipherSuites_ = rhs.enabledCipherSuites_;
@@ -210,6 +225,7 @@ ssl_options& ssl_options::operator=(ssl_options&& rhs)
     trustStore_ = std::move(rhs.trustStore_);
     keyStore_ = std::move(rhs.keyStore_);
     privateKey_ = std::move(rhs.privateKey_);
+    secure_clear(privateKeyPassword_);
     privateKeyPassword_ = std::move(rhs.privateKeyPassword_);
     caPath_ = std::move(rhs.caPath_);
     enabledCipherSuites_ = std::move(rhs.enabledCipherSuites_);
@@ -245,6 +261,7 @@ void ssl_options::set_private_key(const string& privateKey)
 
 void ssl_options::set_private_key_password(const string& privateKeyPassword)
 {
+    secure_clear(privateKeyPassword_);
     privateKeyPassword_ = privateKeyPassword;
     opts_.privateKeyPassword = c_str(privateKeyPassword_);
 }
@@ -299,7 +316,9 @@ void ssl_options::set_psk_handler(psk_handler cb)
 std::vector<string> ssl_options::get_alpn_protos() const
 {
     std::vector<string> protos;
-    size_t i = 0, n = protos_.size();
+
+    // Skip the trailing NUL
+    size_t i = 0, n = protos_.empty() ? 0 : (protos_.size() - 1);
 
     while (i < n) {
         size_t sn = protos_[i++];
@@ -317,8 +336,13 @@ std::vector<string> ssl_options::get_alpn_protos() const
 }
 
 // Converts the vector of names into the binary string in wire format.
-// This is a single string uf unsigned characters with each protocol
+// This is a single string of unsigned characters with each protocol
 // prepended by a byte of its length.
+//
+// The buffer also gets a trailing NUL that is not included in the length
+// given to the C library, since some versions of the C library copy the
+// buffer as a NUL-terminated string. For the same reason, the names can't
+// contain a zero byte, so each must be 1-255 characters long.
 void ssl_options::set_alpn_protos(const std::vector<string>& protos)
 {
     using uchar = unsigned char;
@@ -326,13 +350,20 @@ void ssl_options::set_alpn_protos(const std::vector<string>& protos)
     if (!protos.empty()) {
         std::vector<uchar> protoBin;
         for (const auto& proto : protos) {
+            if (proto.empty() || proto.length() > 255 || proto.find('\0') != string::npos) {
+                throw exception(
+                    MQTTASYNC_BAD_MQTT_OPTION,
+                    "ALPN protocol names must be 1-255 non-zero bytes long"
+                );
+            }
             protoBin.push_back(uchar(proto.length()));
             for (const char c : proto) protoBin.push_back(uchar(c));
         }
+        protoBin.push_back(uchar(0));
         protos_ = std::move(protoBin);
 
         opts_.protos = protos_.data();
-        opts_.protos_len = static_cast<unsigned>(protos_.size());
+        opts_.protos_len = static_cast<unsigned>(protos_.size() - 1);
     }
     else {
         protos_.clear();
