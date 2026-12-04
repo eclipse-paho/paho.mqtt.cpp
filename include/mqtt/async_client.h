@@ -402,7 +402,15 @@ public:
     /**
      * Reconnects the client using options from the previous connect.
      * The client must have previously called connect() for this to work.
+     *
+     * This starts a new connect with the same options, and returns a new
+     * token for it, with the same listener and user context as the
+     * previous connect token. The token completes when the connection
+     * succeeds or fails.
+     *
      * @return token used to track the progress of the reconnect.
+     * @throw exception if the client is already connected, or connect()
+     *  	  was never called.
      */
     token_ptr reconnect() override;
     /**

@@ -1097,6 +1097,78 @@ TEST_CASE("async_client rejects invalid topics", "[client]")
     }
 }
 
+// A failed reconnect must complete its token with the failure, and the
+// new token keeps the listener from the original connect. This uses a
+// server that refuses the connection, so no broker is needed.
+
+TEST_CASE("async_client reconnect failure completes token", "[client]")
+{
+    struct counting_listener : public iaction_listener
+    {
+        std::atomic<int> nsuccess{0}, nfailure{0};
+        void on_success(const token&) override { ++nsuccess; }
+        void on_failure(const token&) override { ++nfailure; }
+    };
+
+    async_client cli{"tcp://localhost:1", CLIENT_ID};
+
+    REQUIRE_THROWS_AS(cli.reconnect(), mqtt::exception);
+
+    counting_listener listener;
+    auto connTok = cli.connect(connect_options{}, &CONTEXT, listener);
+    REQUIRE_THROWS_AS(connTok->wait_for(5000), mqtt::exception);
+    REQUIRE(listener.nfailure == 1);
+
+    auto tok = cli.reconnect();
+    REQUIRE(tok);
+    // This throws when the token completes with the failure. If it timed
+    // out, it would return false instead.
+    REQUIRE_THROWS_AS(tok->wait_for(5000), mqtt::exception);
+    REQUIRE(tok->get_return_code() != MQTTASYNC_SUCCESS);
+
+    REQUIRE(tok->get_action_callback() == &listener);
+    REQUIRE(tok->get_user_context() == &CONTEXT);
+    REQUIRE(listener.nfailure == 2);
+    REQUIRE(listener.nsuccess == 0);
+}
+
+// A reconnect gets a new token, completed with the CONNACK from the new
+// connection, rather than the previous one.
+
+TEST_CASE("async_client reconnect", "[client]")
+{
+    async_client cli{GOOD_SERVER_URI, CLIENT_ID};
+
+    auto connOpts = connect_options{};
+
+    SECTION("no automatic reconnect") { connOpts.set_automatic_reconnect(false); }
+
+    // This used to fail after a manual disconnect, with automatic
+    // reconnect enabled.
+    SECTION("automatic reconnect") { connOpts.set_automatic_reconnect(true); }
+
+    auto connTok = cli.connect(connOpts);
+    connTok->wait();
+    REQUIRE(cli.is_connected());
+
+    // Can't reconnect while connected
+    REQUIRE_THROWS_AS(cli.reconnect(), mqtt::exception);
+
+    cli.disconnect()->wait();
+    REQUIRE(!cli.is_connected());
+
+    auto tok = cli.reconnect();
+    REQUIRE(tok);
+    REQUIRE(tok != connTok);
+    REQUIRE(tok->wait_for(5000));
+    REQUIRE(cli.is_connected());
+
+    auto rsp = tok->get_connect_response();
+    REQUIRE(!rsp.get_server_uri().empty());
+
+    cli.disconnect()->wait();
+}
+
 TEST_CASE("async_client consumer timeout", "[client]")
 {
     // This just compiling shows #343 fixed.

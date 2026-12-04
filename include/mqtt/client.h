@@ -173,6 +173,10 @@ public:
     /**
      * Reconnects the client using options from the previous connect.
      * The client must have previously called connect() for this to work.
+     * @return The server's response to the new connection.
+     * @throw exception if the reconnect fails, the client is already
+     *  	  connected, or connect() was never called.
+     * @throw timeout_error if the reconnect doesn't complete in time.
      */
     virtual connect_response reconnect();
     /**

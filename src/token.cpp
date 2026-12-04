@@ -255,6 +255,9 @@ void token::reset()
     rc_ = MQTTASYNC_SUCCESS;
     reasonCode_ = ReasonCode::SUCCESS;
     errMsg_.clear();
+    connRsp_.reset();
+    subRsp_.reset();
+    unsubRsp_.reset();
 }
 
 void token::set_action_callback(iaction_listener& listener)

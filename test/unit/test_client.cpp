@@ -556,3 +556,26 @@ TEST_CASE("client connect starts consuming only without a callback", "[client]")
         REQUIRE(!cli.try_consume_message(&msg));
     }
 }
+
+// ----------------------------------------------------------------------
+// A failed reconnect reports the real error, rather than timing out.
+// ----------------------------------------------------------------------
+
+TEST_CASE("client reconnect failure", "[client]")
+{
+    mqtt::client cli{"tcp://localhost:1", CLIENT_ID};
+    cli.set_timeout(seconds(5));
+
+    REQUIRE_THROWS(cli.connect());
+
+    try {
+        cli.reconnect();
+        FAIL("Expected an exception");
+    }
+    catch (const timeout_error&) {
+        FAIL("Reconnect timed out");
+    }
+    catch (const mqtt::exception& ex) {
+        REQUIRE(ex.get_return_code() != MQTTASYNC_SUCCESS);
+    }
+}

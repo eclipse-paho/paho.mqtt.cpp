@@ -31,6 +31,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Restored the definition of the `connect_data` default constructor, which was declared but missing since v1.5.0, so code using it failed to link.
 - Documented that TLS hostname verification is off by default, and that it should be turned on with `ssl_options::set_verify(true)` or `ssl_options_builder::verify()` for most applications. The `ssl_publish` example now turns it on. The default is expected to change in a future major release.
 - Fixed unbounded memory growth in the synchronous `client` when a callback is set. `client::connect()` always started the consumer queue, so every incoming message was delivered to the callback *and* kept in the queue, which nothing read. Now `connect()` only starts the queue if no callback was set. An application that uses a callback and also reads messages with `consume_message()` must now call `start_consuming()` itself.
+- [#465](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/465), [#551](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/551) Fixed `reconnect()`:
+    - A failed reconnect never completed its token, so `wait()` blocked forever, the listener's `on_failure()` was never called, and the sync `client::reconnect()` threw `timeout_error` instead of the real error. The C library's reconnect function can't report a failure, so `reconnect()` now starts a new connect with the previous options.
+    - `reconnect()` now returns a new token, which keeps the listener and user context of the previous connect token. Its `get_connect_response()` returns the response from the new connection, rather than the previous one.
+    - `reconnect()` works after a manual `disconnect()`, including when automatic reconnect is enabled.
+    - `reconnect()` now throws if the client is already connected. Before, it returned a token that never completed.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
 - [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration 
 

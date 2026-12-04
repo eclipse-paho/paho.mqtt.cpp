@@ -98,8 +98,7 @@ async_client::~async_client() { MQTTAsync_destroy(&cli_); }
 //
 // Installed via MQTTAsync_setConnected()
 //
-// This is installed with the normal callbacks and with a call to
-// reconnect() to indicate that it succeeded. It signals the client's
+// This is installed with the normal callbacks. It signals the client's
 // connect token then calls any registered callbacks.
 void async_client::on_connected(void* context, char* cause)
 {
@@ -496,25 +495,41 @@ token_ptr async_client::connect(connect_options opts, void* userContext, iaction
 
 token_ptr async_client::reconnect()
 {
-    auto tok = connTok_;
+    // Keep the previous token alive (see connect())
+    auto prevTok = connTok_;
 
-    if (!tok)
+    if (!prevTok)
         throw exception(MQTTASYNC_FAILURE, "Can't reconnect before a successful connect");
 
-    tok->reset();
-    add_token(tok);
+    // The C library silently ignores a connect request while connected,
+    // so the token would never complete.
+    if (is_connected())
+        throw exception(MQTTASYNC_FAILURE, "Already connected");
 
-    int rc = MQTTAsync_setConnected(cli_, this, &async_client::on_connected);
+    // MQTTAsync_reconnect() can't report a failure, since the C library
+    // clears the connect callbacks after the first connect completes. So
+    // connect again with the previous options and a new token, which
+    // installs both the success and failure callbacks. The new token
+    // keeps the listener and context of the previous one.
+    auto listener = prevTok->get_action_callback();
+    connTok_ = listener
+                   ? token::create(
+                         token::Type::CONNECT, *this, prevTok->get_user_context(), *listener
+                     )
+                   : token::create(token::Type::CONNECT, *this);
+    add_token(connTok_);
 
-    if (rc == MQTTASYNC_SUCCESS)
-        rc = MQTTAsync_reconnect(cli_);
+    connOpts_.set_token(connTok_);
+    int rc = MQTTAsync_connect(cli_, &connOpts_.opts_);
 
     if (rc != MQTTASYNC_SUCCESS) {
-        remove_token(tok);
+        remove_token(connTok_);
+        connTok_ = prevTok;
+        connOpts_.set_token(prevTok);
         throw exception(rc);
     }
 
-    return tok;
+    return connTok_;
 }
 
 // --------------------------------------------------------------------------
