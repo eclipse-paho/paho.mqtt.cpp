@@ -205,7 +205,7 @@ public:
      * @return @em true if this event is a shutdown request, @em false
      *         otherwise.
      */
-    bool is_shutdown() const { return std::holds_alternative<disconnected_event>(evt_); }
+    bool is_shutdown() const { return std::holds_alternative<shutdown_event>(evt_); }
     /**
      * Determines if this is any type of client disconnect or shutdown.
      * @return @em true if this event is any type of client disconnect such

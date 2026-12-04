@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - [#576](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/576) Fixed memory leaks and use of uninitialized memory in `mqtt::property`. The copy and move assignment operators now free the memory the property already owns, so iterating over a `properties` collection no longer leaks on every element. The default-constructed property held by every `properties::const_iterator` is now zero-initialized, so destroying or copying an iterator that was never dereferenced no longer frees or copies garbage pointers.
 - Fixed a use-after-free when restarting the consumer. `async_client::start_consuming()` destroyed and replaced a closed consumer queue while a consumer thread, or a C library callback, could still be using it. The queue is now created once and reused: it is cleared and reopened on restart. The C library callbacks also read the queue pointer under the client's lock.
 - Added `thread_queue::reopen()` to reopen a closed queue.
+- Fixed `event::is_shutdown()`, which tested for a `disconnected_event` instead of a `shutdown_event`. It returned `false` for the event produced when the consumer queue is closed, and `true` for a DISCONNECT from the server.
+- Fixed `async_client::try_consume_message_until()` (and the sync `client` version), which had its disconnect test inverted. It returned `true` with an empty message for a 'connected' event, and skipped over disconnect and shutdown events.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
 - [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration 
 

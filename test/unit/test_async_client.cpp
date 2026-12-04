@@ -1060,12 +1060,46 @@ TEST_CASE("async_client consumer restart", "[client]")
             cli.stop_consuming();
 
             thr.join();
-            // A shutdown event: a disconnect that's neither of the others
-            REQUIRE(evt.is_any_disconnect());
-            REQUIRE(!evt.is_disconnected());
-            REQUIRE(!evt.is_connection_lost());
+            REQUIRE(evt.is_shutdown());
         }
     }
+}
+
+// The 'connected' event that is queued on connect is not a message, and
+// should be skipped while waiting for one.
+
+TEST_CASE("async_client consume message skips connected event", "[client]")
+{
+    async_client cli{GOOD_SERVER_URI, CLIENT_ID};
+    cli.start_consuming();
+
+    token_ptr conn_tok{cli.connect()};
+    REQUIRE(conn_tok);
+    conn_tok->wait();
+    REQUIRE(cli.is_connected());
+
+    // expect connected_event to be in the queue now
+    REQUIRE(1 == cli.consumer_queue_size());
+
+    const_message_ptr msg;
+
+    SECTION("until")
+    {
+        auto timeout = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+        REQUIRE(!cli.try_consume_message_until(&msg, timeout));
+        REQUIRE(!msg);
+        REQUIRE(0 == cli.consumer_queue_size());
+    }
+
+    SECTION("for")
+    {
+        REQUIRE(!cli.try_consume_message_for(&msg, std::chrono::milliseconds(250)));
+        REQUIRE(!msg);
+        REQUIRE(0 == cli.consumer_queue_size());
+    }
+
+    cli.stop_consuming();
+    cli.disconnect()->wait();
 }
 
 TEST_CASE("async_client consumer queue size", "[client]")

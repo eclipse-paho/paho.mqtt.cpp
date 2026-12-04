@@ -1016,7 +1016,7 @@ public:
                 break;
             }
 
-            if (!evt.is_any_disconnect()) {
+            if (evt.is_any_disconnect()) {
                 *msg = const_message_ptr{};
                 break;
             }
