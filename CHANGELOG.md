@@ -14,6 +14,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Added `thread_queue::reopen()` to reopen a closed queue.
 - Fixed `event::is_shutdown()`, which tested for a `disconnected_event` instead of a `shutdown_event`. It returned `false` for the event produced when the consumer queue is closed, and `true` for a DISCONNECT from the server.
 - Fixed `async_client::try_consume_message_until()` (and the sync `client` version), which had its disconnect test inverted. It returned `true` with an empty message for a 'connected' event, and skipped over disconnect and shutdown events.
+- Fixed `topic_matcher` searches that missed matching filters:
+    - A multi-level wildcard filter was not found for its parent level when the parent also had a filter. For example, with filters "a" and "a/#", the topic "a" only matched "a".
+    - A search stopped early when it reached a filter that had been removed (but not pruned). For example, with filters "a/+" and "a/#", after removing "a/#", the topic "a/x" matched nothing.
+- Fixed `topic_matcher::empty()`, which did not compile. It now also reports a collection as empty when all its filters were removed, even if it has not been pruned.
+- `topic_matcher::remove()` now moves the value out of the collection, rather than copying it, so it works with move-only types.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
 - [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration 
 
