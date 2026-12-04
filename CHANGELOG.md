@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Passwords are cleared from memory when they are no longer used. `connect_options` and `connect_data` keep a private copy of the password, shared by their copies, which is zeroed when the last of them is destroyed. `ssl_options` zeroes the private key password when it is destroyed or replaced.
 - Restored the definition of the `connect_data` default constructor, which was declared but missing since v1.5.0, so code using it failed to link.
 - Documented that TLS hostname verification is off by default, and that it should be turned on with `ssl_options::set_verify(true)` or `ssl_options_builder::verify()` for most applications. The `ssl_publish` example now turns it on. The default is expected to change in a future major release.
+- Fixed unbounded memory growth in the synchronous `client` when a callback is set. `client::connect()` always started the consumer queue, so every incoming message was delivered to the callback *and* kept in the queue, which nothing read. Now `connect()` only starts the queue if no callback was set. An application that uses a callback and also reads messages with `consume_message()` must now call `start_consuming()` itself.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
 - [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration 
 

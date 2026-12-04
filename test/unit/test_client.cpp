@@ -514,3 +514,45 @@ TEST_CASE("client unsubscribe many topics 1 arg failure", "[client]")
     }
     REQUIRE(MQTTASYNC_DISCONNECTED == return_code);
 }
+
+// ----------------------------------------------------------------------
+// The client only starts the consumer queue on connect if no callback is
+// set. Otherwise every message would also be queued, with nothing to read
+// them.
+//
+// This uses a server that refuses the connection: the queue is started
+// (or not) before the connection is attempted. Without a queue,
+// try_consume_message() throws; with one, it just returns false.
+// ----------------------------------------------------------------------
+
+TEST_CASE("client connect starts consuming only without a callback", "[client]")
+{
+    const std::string REFUSED_SERVER_URI{"tcp://localhost:1"};
+
+    mqtt::client cli{REFUSED_SERVER_URI, CLIENT_ID};
+    cli.set_timeout(seconds(5));
+
+    mock_callback cb;
+    const_message_ptr msg;
+
+    SECTION("no callback")
+    {
+        REQUIRE_THROWS(cli.connect());
+        REQUIRE(!cli.try_consume_message(&msg));
+    }
+
+    SECTION("callback")
+    {
+        cli.set_callback(cb);
+        REQUIRE_THROWS(cli.connect());
+        REQUIRE_THROWS_AS(cli.try_consume_message(&msg), mqtt::exception);
+    }
+
+    SECTION("callback and explicit start")
+    {
+        cli.set_callback(cb);
+        cli.start_consuming();
+        REQUIRE_THROWS(cli.connect());
+        REQUIRE(!cli.try_consume_message(&msg));
+    }
+}

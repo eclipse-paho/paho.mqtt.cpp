@@ -152,10 +152,21 @@ public:
     virtual ~client() {}
     /**
      * Connects to an MQTT server using the default options.
+     *
+     * If no callback was set with set_callback(), this also starts the
+     * queue that the consume_message() functions read. With a callback,
+     * messages go to the callback instead; call start_consuming()
+     * explicitly to also receive them through the queue.
      */
     virtual connect_response connect();
     /**
      * Connects to an MQTT server using the specified options.
+     *
+     * If no callback was set with set_callback(), this also starts the
+     * queue that the consume_message() functions read. With a callback,
+     * messages go to the callback instead; call start_consuming()
+     * explicitly to also receive them through the queue.
+     *
      * @param opts The connect options
      */
     virtual connect_response connect(connect_options opts);
@@ -279,6 +290,11 @@ public:
     /**
      * Sets the callback listener to use for events that happen
      * asynchronously.
+     *
+     * Set this before calling connect(). When a callback is set, connect()
+     * does not start the message queue, so incoming messages are only
+     * delivered to the callback.
+     *
      * @param cb The callback functions
      */
     virtual void set_callback(callback& cb);
@@ -369,6 +385,11 @@ public:
      * Start consuming messages.
      * This initializes the client to receive messages through a queue that
      * can be read synchronously.
+     *
+     * The client calls this on connect(), unless a callback was set. If a
+     * callback is set and this is called as well, each message goes to
+     * both the callback and the queue, so the queue must be read to keep it
+     * from growing without limit.
      */
     virtual void start_consuming() { cli_.start_consuming(); }
     /**
