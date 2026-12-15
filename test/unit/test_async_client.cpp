@@ -1243,9 +1243,10 @@ TEST_CASE("async_client connect listener called once", "[client]")
     cli.disconnect()->wait();
 }
 
-// When a v5 server sends a DISCONNECT, the application is told that the
-// connection was lost, once, even if it only uses the callback. This uses a
-// second client with the same client ID to take over the session.
+// When a v5 server sends a DISCONNECT, the application is told about it once:
+// through the disconnected handler or consumer queue if it uses them, or
+// otherwise as a lost connection. This uses a second client with the same
+// client ID to take over the session.
 
 TEST_CASE("async_client v5 server disconnect", "[client]")
 {
@@ -1302,16 +1303,32 @@ TEST_CASE("async_client v5 server disconnect", "[client]")
         cli.connect(connOpts)->wait();
 
         take_over();
-        REQUIRE(wait_until([&] { return cb.nlost > 0 && nlost > 0; }));
+        REQUIRE(wait_until([&] { return ndisconnected > 0; }));
         std::this_thread::sleep_for(milliseconds(250));
-        REQUIRE(cb.nlost == 1);
-        REQUIRE(nlost == 1);
         REQUIRE(ndisconnected == 1);
+        REQUIRE(cb.nlost == 0);
+        REQUIRE(nlost == 0);
         REQUIRE(reason == ReasonCode::SESSION_TAKEN_OVER);
     }
 
-    // The queue gets a single event for each disconnect, and the callback
-    // and handlers are still called.
+    // Each connection is reported on its own, even without anything to
+    // handle the 'connected' notification.
+    SECTION("connection lost handler, repeated")
+    {
+        std::atomic<int> nlost{0};
+        cli.set_connection_lost_handler([&](const string&) { ++nlost; });
+
+        for (int i = 1; i <= 2; ++i) {
+            cli.connect(connOpts)->wait();
+            take_over();
+            REQUIRE(wait_until([&] { return nlost == i; }));
+            std::this_thread::sleep_for(milliseconds(250));
+            REQUIRE(nlost == i);
+        }
+    }
+
+    // The queue gets a single event for each disconnect, and the connection
+    // lost handler isn't called.
     SECTION("consumer queue")
     {
         std::atomic<int> nlost{0};
@@ -1329,8 +1346,8 @@ TEST_CASE("async_client v5 server disconnect", "[client]")
             REQUIRE(evt.is_disconnected());
             REQUIRE(evt.get_disconnected().reasonCode == ReasonCode::SESSION_TAKEN_OVER);
 
-            REQUIRE(wait_until([&] { return nlost == i; }));
             REQUIRE(!cli.try_consume_event_for(&evt, milliseconds(250)));
+            REQUIRE(nlost == 0);
         }
     }
 

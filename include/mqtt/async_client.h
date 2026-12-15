@@ -34,6 +34,7 @@
 #ifndef __mqtt_async_client_h
 #define __mqtt_async_client_h
 
+#include <atomic>
 #include <functional>
 #include <list>
 #include <memory>
@@ -188,6 +189,8 @@ private:
     std::list<delivery_token_ptr> pendingDeliveryTokens_;
     /** A queue of messages for consumer API */
     consumer_queue_type que_;
+    /** Whether the application was told that the current connection ended */
+    std::atomic<bool> disconnectReported_{false};
 
     /**
      * Gets the consumer queue, if any, for use by the C library callbacks.
@@ -330,9 +333,11 @@ public:
     /**
      * Callback for when a connection is lost.
      *
-     * This includes when an MQTT v5 server closes the connection by sending
-     * a DISCONNECT packet. In that case the disconnected handler, if set,
-     * is called first, with the reason code and properties from the packet.
+     * When an MQTT v5 server closes the connection by sending a DISCONNECT
+     * packet, this is only called if the application isn't told about it
+     * in another way: through the disconnected handler, if one is set, or
+     * as a `disconnected_event` in the consumer queue, if consuming was
+     * started.
      *
      * @param cb Callback functor for when the connection is lost.
      */
@@ -340,9 +345,12 @@ public:
     /**
      * Callback for when a disconnect packet is received from the server.
      *
-     * Only an MQTT v5 server can send one. The connection lost callback and
-     * handler are called after this one, so an application that reconnects
-     * manually should do it from there, not from here.
+     * Only an MQTT v5 server can send one. When this is called, the
+     * connection lost callback and handler are not, so an application that
+     * reconnects manually needs to do so for both. Don't call connect() or
+     * reconnect() directly from this handler, though; signal another thread
+     * to do it. The C library is still closing the old connection, and would
+     * report its failure to the new connect token.
      *
      * @param cb Callback for when the disconnect packet is received.
      */

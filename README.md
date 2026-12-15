@@ -45,7 +45,7 @@ The v1.7.x releases are mostly about reliability, with a large number of bug fix
 - Connecting and reconnecting:
     - `reconnect()` now reports failures instead of hanging, returns the new connect response, and works after a manual `disconnect()`.
     - The connect listener is no longer called twice for each connection.
-    - `connection_lost()` is now called when an MQTT v5 server sends a DISCONNECT.
+    - `connection_lost()` is now called when an MQTT v5 server sends a DISCONNECT, if the application uses neither a disconnected handler nor the consumer queue.
 - Consumers and events:
     - Fixed the detection of shutdown and disconnect events.
     - Consuming events without first starting the consumer now throws an exception instead of crashing.
