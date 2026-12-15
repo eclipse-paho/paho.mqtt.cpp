@@ -34,19 +34,32 @@ To keep up with the latest announcements for this project, or to ask questions:
 
 **Email:** [Eclipse Paho Mailing List](https://accounts.eclipse.org/mailing-list/paho-dev)
 
-### What's New in v1.6.x
+### What's New in v1.7.x
 
-The v1.6.x is tested and builds around the latest Paho C v1.3.16, which has a number of performance enhancements and reduces a number of latency issues in connecting and publishing. Some additional updates:
+The v1.7.x releases are mostly about reliability, with a large number of bug fixes, stricter checking of application data, and a few small additions to the API. Like v1.6.x, it is tested with and builds around Paho C v1.3.16.
 
-- Bumped Paho C submodule to v1.3.16 and updated directory name to externals/paho.mqtt.c
-    - Some significant performance increases (lower latency) for connect and publish
-- Fixes to topic matching:
-    - Fixed `topic_matcher` and `topic_filter` to properly match parent with multi-level ('#') wildcard.
-    - Slight optimization of `topic_filter` to do simple string comparison if the filter does not contain wildcards.
-    - Prevent undefined behaviour on empty topic matching
-- Set a minimum version for Paho C in the CMake file.
-- Debian .deb file properly versioned, and adds the architecture to the .deb file name.
-- Fixed post-reconnect crash in the sync `client`
+- Memory safety:
+    - Fixed use-after-free bugs with WebSocket HTTP headers in copied `connect_options`, and when restarting the consumer queue.
+    - Fixed memory leaks and uninitialized memory in the v5 `properties`.
+    - Fixed unbounded memory growth in the sync `client` when using a callback.
+- Connecting and reconnecting:
+    - `reconnect()` now reports failures instead of hanging, returns the new connect response, and works after a manual `disconnect()`.
+    - The connect listener is no longer called twice for each connection.
+- Consumers and events:
+    - Fixed the detection of shutdown and disconnect events.
+    - Consuming events without first starting the consumer now throws an exception instead of crashing.
+- Fixed `topic_matcher` searches that missed some matching filters.
+- Validation and security:
+    - Invalid topics, and fields that are too long for the protocol, now throw an exception instead of being silently truncated. The topic checks are also available to applications, like `validate_topic_name()` and `validate_topic_filter()`.
+    - The library clears its copies of passwords from memory when they're no longer used.
+    - Documented that TLS hostname verification is _off_ by default. Most applications should turn it on with `ssl_options::set_verify(true)`.
+- Added the CMake option `PAHO_ENABLE_CPACK` to allow CPack configuration to be disabled.
+
+Some of these fixes change behavior that existing applications might rely on:
+
+- The sync `client::connect()` no longer starts the consumer queue if a callback is set. An application that uses both must call `start_consuming()` itself.
+- The listener passed to `connect()` is no longer called on each automatic reconnect. Use `callback::connected()` or `set_connected_handler()` instead.
+- `reconnect()` returns a new token, and throws if the client is already connected.
 
 For the full list of updates in each release, see the [CHANGELOG](https://github.com/eclipse-paho/paho.mqtt.cpp/blob/master/CHANGELOG.md).
 
@@ -104,7 +117,7 @@ This requires the CMake option `PAHO_WITH_MQTT_C` set.
 ```
 $ git clone https://github.com/eclipse/paho.mqtt.cpp
 $ cd paho.mqtt.cpp
-$ git co v1.6.0
+$ git co v1.7.0
 
 $ git submodule update --init
 
@@ -176,7 +189,7 @@ If the Paho C library is not already installed, the recommended version can be b
 
     $ git clone https://github.com/eclipse/paho.mqtt.cpp
     $ cd paho.mqtt.cpp
-    $ git co v1.6.0
+    $ git co v1.7.0
     $ git submodule update --init
 
     $ cmake -Bbuild -H. -DPAHO_WITH_MQTT_C=ON -DPAHO_BUILD_EXAMPLES=ON

@@ -24,7 +24,7 @@
 
 cmake_minimum_required(VERSION 3.13)
 
-project(PahoMqttCpp VERSION "1.6.0")
+project(PahoMqttCpp VERSION "1.7.0")
 
 ## --- Build options ---
 

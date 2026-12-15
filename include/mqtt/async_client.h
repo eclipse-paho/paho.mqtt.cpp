@@ -60,9 +60,9 @@
 namespace mqtt {
 
 /** The version number for the client library. */
-const uint32_t PAHO_MQTTPP_VERSION = 0x01060000;
+const uint32_t PAHO_MQTTPP_VERSION = 0x01070000;
 /** The version string for the client library  */
-const string PAHO_MQTTPP_VERSION_STR("Paho MQTT C++ (mqttpp) v1.6.0");
+const string PAHO_MQTTPP_VERSION_STR("Paho MQTT C++ (mqttpp) v1.7.0");
 /** Copyright notice for the client library */
 const string PAHO_MQTTPP_COPYRIGHT("Copyright (c) 2013-2026 Frank Pagliughi");
 

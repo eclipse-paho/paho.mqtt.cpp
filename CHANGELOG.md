@@ -6,7 +6,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-# Unreleased (v1.7.0)
+# [Version 1.7.0](https://github.com/eclipse/paho.mqtt.cpp/compare/v1.6.0..v1.7.0) (Unreleased)
+
+Behavior changes to be aware of when upgrading (details are in the list below):
+
+- The synchronous `client::connect()` no longer starts the consumer queue if a callback is set. An application that uses both must call `start_consuming()` itself.
+- The listener passed to `connect()` is no longer called again on each automatic reconnect. Use `callback::connected()` or `set_connected_handler()`.
+- `reconnect()` returns a new token, and throws if the client is already connected.
+- Invalid topics and topic filters, and fields too long for the protocol, now throw an `mqtt::exception`.
+
+All changes:
 
 - [#395](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/395) Fixed a use-after-free of WebSocket HTTP headers in copies of `connect_options`. A copied or moved object (including the result of `connect_options_builder::finalize()` and the copy made by `async_client::connect()`) kept pointing at the original object's header array, which the C library then read on every connect and reconnect.
 - [#576](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/576) Fixed memory leaks and use of uninitialized memory in `mqtt::property`. The copy and move assignment operators now free the memory the property already owns, so iterating over a `properties` collection no longer leaks on every element. The default-constructed property held by every `properties::const_iterator` is now zero-initialized, so destroying or copying an iterator that was never dereferenced no longer frees or copies garbage pointers.
@@ -41,7 +50,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - The event consume functions, `consume_event()`, `try_consume_event()`, and the event-returning `try_consume_event_for()` and `try_consume_event_until()`, now throw "Consumer not started" if consuming wasn't started, instead of dereferencing a null queue.
 - Added the missing definition of the `connect_data` copy constructor.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
-- [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration 
+- [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration
+- Updated the GitHub Actions CI to build on macOS and to use Catch2 v3
 
 # [Version 1.6.0](https://github.com/eclipse/paho.mqtt.cpp/compare/v1.5.3..v1.6.0) (2026-02-24)
 
