@@ -1243,6 +1243,64 @@ TEST_CASE("async_client connect listener called once", "[client]")
     cli.disconnect()->wait();
 }
 
+// If the client is created to allow it, messages can be published before the
+// client is connected. They're buffered, then sent in order when it connects.
+
+TEST_CASE("async_client publish before connected", "[client]")
+{
+    using std::chrono::milliseconds;
+
+    const std::string PUB_ID{"test_async_client_pub_early"};
+    const std::string SUB_ID{"test_async_client_sub_early"};
+    const std::string EARLY_TOPIC{"paho/cpp/test/publish_before_connected"};
+    const int N_MSG = 5;
+
+    SECTION("not allowed by default")
+    {
+        async_client cli{GOOD_SERVER_URI, PUB_ID};
+        REQUIRE_THROWS_AS(cli.publish(EARLY_TOPIC, "0", 1, 1, false), mqtt::exception);
+    }
+
+    SECTION("buffered and sent")
+    {
+        auto createOpts = create_options_builder()
+                              .server_uri(GOOD_SERVER_URI)
+                              .client_id(PUB_ID)
+                              .send_while_disconnected(true, true)
+                              .max_buffered_messages(N_MSG)
+                              .finalize();
+
+        async_client sub{GOOD_SERVER_URI, SUB_ID};
+        sub.start_consuming();
+        sub.connect()->wait();
+        sub.subscribe(EARLY_TOPIC, 1)->wait();
+
+        async_client cli{createOpts};
+        std::vector<delivery_token_ptr> toks;
+
+        for (int i = 0; i < N_MSG; ++i)
+            toks.push_back(cli.publish(EARLY_TOPIC, std::to_string(i), 1, false));
+
+        // Nothing can be sent yet
+        REQUIRE(!cli.is_connected());
+        for (const auto& tok : toks) REQUIRE(!tok->is_complete());
+
+        cli.connect()->wait();
+
+        for (const auto& tok : toks) REQUIRE(tok->wait_for(milliseconds(5000)));
+
+        for (int i = 0; i < N_MSG; ++i) {
+            const_message_ptr msg;
+            REQUIRE(sub.try_consume_message_for(&msg, milliseconds(5000)));
+            REQUIRE(msg);
+            REQUIRE(msg->to_string() == std::to_string(i));
+        }
+
+        cli.disconnect()->wait();
+        sub.disconnect()->wait();
+    }
+}
+
 // When a v5 server sends a DISCONNECT, the application is told about it once:
 // through the disconnected handler or consumer queue if it uses them, or
 // otherwise as a lost connection. This uses a second client with the same

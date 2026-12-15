@@ -24,6 +24,8 @@
 //  - Using `create_options`
 //  - Creating options with builder classes
 //  - Offline buffering in the client
+//  - Publishing before the client is connected
+//  - Listening for a failed connection
 //
 
 /*******************************************************************************
@@ -89,6 +91,23 @@ uint64_t timestamp()
 }
 
 // --------------------------------------------------------------------------
+// Listener for the result of the initial connection. Since the app doesn't
+// wait for the connection, this is how it finds out if it failed.
+
+class connect_listener : public virtual mqtt::iaction_listener
+{
+    void on_success(const mqtt::token&) override {}
+
+    void on_failure(const mqtt::token& tok) override
+    {
+        cerr << "*** Connection failed";
+        if (auto msg = tok.get_error_message(); !msg.empty())
+            cerr << ": " << msg;
+        cerr << " [" << tok.get_return_code() << "]. Retrying... ***" << endl;
+    }
+};
+
+// --------------------------------------------------------------------------
 
 int main(int argc, char* argv[])
 {
@@ -109,6 +128,8 @@ int main(int argc, char* argv[])
                           .delete_oldest_messages()
                           .finalize();
 
+    // The listener needs to outlive the client.
+    connect_listener connListener;
     mqtt::async_client cli(createOpts);
 
     // Set callbacks for when connected and connection lost.
@@ -132,11 +153,16 @@ int main(int argc, char* argv[])
     try {
         // Note that we start the connection, but don't wait for completion.
         // We configured to allow publishing before a successful connection.
+        // The client keeps the messages in memory, and sends them when it
+        // connects. If the app exits before then, they're lost.
         cout << "Starting connection..." << endl;
-        cli.connect(connOpts);
+        cli.connect(connOpts, nullptr, connListener);
 
         auto top = mqtt::topic(cli, "data/time", QOS);
         cout << "Publishing data..." << endl;
+
+        // Publish right away, most likely before the client is connected.
+        top.publish(to_string(timestamp()));
 
         // Install a ^C handler for user to signal when to exit
         signal(SIGINT, ctrlc_handler);
@@ -157,6 +183,11 @@ int main(int argc, char* argv[])
 
             if (trun > 0 && t >= (trun + tstart))
                 break;
+        }
+
+        if (!cli.is_connected()) {
+            cerr << "\nNot connected. Any buffered messages were not sent." << endl;
+            return 1;
         }
 
         // Disconnect
