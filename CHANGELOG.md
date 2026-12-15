@@ -55,6 +55,7 @@ All changes:
 - The event consume functions, `consume_event()`, `try_consume_event()`, and the event-returning `try_consume_event_for()` and `try_consume_event_until()`, now throw "Consumer not started" if consuming wasn't started, instead of dereferencing a null queue.
 - Added the missing definition of the `connect_data` copy constructor.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
+- [#543](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/543) Fixed building the unit tests with shared libraries (DLLs) on Windows with CMake v3.21 to v3.25. The step added in v1.6.0 to copy the DLLs next to the test executable used an option that requires CMake v3.26.
 - [#566](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/566) Fixed the CMake error "export called with target ... that is not in any export set" when a parent project builds both this library and the Paho C library, such as with `FetchContent`, and `PAHO_WITH_MQTT_C` is off. In that case the targets are only exported by the install, and not from the build tree.
 - [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration
 - Updated the GitHub Actions CI to build on macOS and to use Catch2 v3

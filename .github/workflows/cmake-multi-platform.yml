@@ -145,3 +145,46 @@ jobs:
       # is a multi-config generator (Visual Studio generator).
       # See https://cmake.org/cmake/help/latest/manual/ctest.1.html for more detail
       run: ctest --build-config ${{ matrix.build_type }}
+
+  # The 'build' job uses the default library type, which is static on Windows.
+  # This builds the DLLs. The build itself runs the unit test executable to
+  # discover the tests, so it fails if the DLLs can't be found.
+  windows-dll:
+    runs-on: windows-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: [Release, Debug]
+
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Install Catch2 v3 from Source
+      # Catch2 must use the same 'build_type' as the Paho C++ library.
+      run: |
+        git clone https://github.com/catchorg/Catch2.git
+        cd Catch2
+        git checkout "v3.13.0"
+        mkdir build && cd build
+        cmake .. -DBUILD_TESTING=OFF
+        cmake --build . --config ${{ matrix.build_type }} --target install
+
+    - name: Configure CMake
+      run: >
+        cmake -B build
+        -DPAHO_BUILD_SHARED=ON
+        -DPAHO_BUILD_STATIC=OFF
+        -DPAHO_BUILD_EXAMPLES=ON
+        -DPAHO_BUILD_TESTS=ON
+        -DPAHO_WITH_MQTT_C=ON
+
+    - name: Build
+      run: cmake --build build --config ${{ matrix.build_type }}
+
+    - name: Test
+      # There's no MQTT broker on the Windows runner, so this skips the tests
+      # that need one.
+      run: build/test/unit/${{ matrix.build_type }}/unit_tests.exe "~[client]"
