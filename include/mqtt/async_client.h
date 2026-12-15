@@ -329,11 +329,21 @@ public:
     void set_connected_handler(connection_handler cb) /*override*/;
     /**
      * Callback for when a connection is lost.
+     *
+     * This includes when an MQTT v5 server closes the connection by sending
+     * a DISCONNECT packet. In that case the disconnected handler, if set,
+     * is called first, with the reason code and properties from the packet.
+     *
      * @param cb Callback functor for when the connection is lost.
      */
     void set_connection_lost_handler(connection_handler cb) /*override*/;
     /**
      * Callback for when a disconnect packet is received from the server.
+     *
+     * Only an MQTT v5 server can send one. The connection lost callback and
+     * handler are called after this one, so an application that reconnects
+     * manually should do it from there, not from here.
+     *
      * @param cb Callback for when the disconnect packet is received.
      */
     void set_disconnected_handler(disconnected_handler cb) /*override*/;
@@ -804,6 +814,10 @@ public:
      * Internally, this just creates a thread-safe queue for `mqtt::event`
      * objects, then hooks into the message and state-change callback to
      * push events into the queue in the order received.
+     *
+     * Each time the connection is lost, a single event is placed in the
+     * queue: a `disconnected_event` if an MQTT v5 server sent a DISCONNECT
+     * packet, or a `connection_lost_event` otherwise.
      */
     void start_consuming() override;
     /**

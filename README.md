@@ -24,7 +24,7 @@ The library has the following features:
 - Blocking and non-blocking APIs
 - Modern C++ interface (C++17)
 
-This code requires the [Paho C library](https://github.com/eclipse/paho.mqtt.c) by Ian Craggs, et al., specifically version 1.3.16 or possibly later.
+This code requires the [Paho C library](https://github.com/eclipse/paho.mqtt.c) by Ian Craggs, et al., specifically version 1.3.17 or possibly later.
 
 ## Latest News
 
@@ -36,7 +36,7 @@ To keep up with the latest announcements for this project, or to ask questions:
 
 ### What's New in v1.7.x
 
-The v1.7.x releases are mostly about reliability, with a large number of bug fixes, stricter checking of application data, and a few small additions to the API. Like v1.6.x, it is tested with and builds around Paho C v1.3.16.
+The v1.7.x releases are mostly about reliability, with a large number of bug fixes, stricter checking of application data, and a few small additions to the API. It is tested with, and requires, Paho C v1.3.17 or later.
 
 - Memory safety:
     - Fixed use-after-free bugs with WebSocket HTTP headers in copied `connect_options`, and when restarting the consumer queue.
@@ -45,6 +45,7 @@ The v1.7.x releases are mostly about reliability, with a large number of bug fix
 - Connecting and reconnecting:
     - `reconnect()` now reports failures instead of hanging, returns the new connect response, and works after a manual `disconnect()`.
     - The connect listener is no longer called twice for each connection.
+    - `connection_lost()` is now called when an MQTT v5 server sends a DISCONNECT.
 - Consumers and events:
     - Fixed the detection of shutdown and disconnect events.
     - Consuming events without first starting the consumer now throws an exception instead of crashing.
@@ -85,7 +86,7 @@ _CMake_  is a cross-platform build system suitable for Unix and non-Unix platfor
 
 * cmake v3.13
 
-The Paho C++ library requires the Paho C library, v1.3.16 or greater to be built and installed. That can be done before building this library, or it can be done here using the CMake `PAHO_WITH_MQTT_C` build option to build both libraries at the same time. This also guarantees that a proper version of the C library is used, and that it is build with compatible options.
+The Paho C++ library requires the Paho C library, v1.3.17 or greater to be built and installed. That can be done before building this library, or it can be done here using the CMake `PAHO_WITH_MQTT_C` build option to build both libraries at the same time. This also guarantees that a proper version of the C library is used, and that it is build with compatible options.
 
 ### Build Options
 
@@ -162,13 +163,13 @@ _Catch2_ can be found here: [Catch2](https://github.com/catchorg/Catch2).  You m
 
 #### Building the Paho C library
 
-The Paho C library can be built automatically when building this library by enabling the CMake build option, `PAHO_WITH_MQTT_C`. That will build and install the Paho C library from a Git submodule, using a known-good version, and the proper build configuration for the C++ library. But iIf you want to manually specify the build configuration of the Paho C library or use a different version, then it must be built and installed before building the C++ library. Note, this version of the C++ library requires Paho C v1.3.16 or greater.
+The Paho C library can be built automatically when building this library by enabling the CMake build option, `PAHO_WITH_MQTT_C`. That will build and install the Paho C library from a Git submodule, using a known-good version, and the proper build configuration for the C++ library. But iIf you want to manually specify the build configuration of the Paho C library or use a different version, then it must be built and installed before building the C++ library. Note, this version of the C++ library requires Paho C v1.3.17 or greater.
 
 To download and build the Paho C library:
 
     $ git clone https://github.com/eclipse/paho.mqtt.c.git
     $ cd paho.mqtt.c
-    $ git checkout v1.3.16
+    $ git checkout v1.3.17
 
     $ cmake -Bbuild -H. -DPAHO_ENABLE_TESTING=OFF -DPAHO_WITH_SSL=ON -DPAHO_HIGH_PERFORMANCE=ON
     $ sudo cmake --build build/ --target install

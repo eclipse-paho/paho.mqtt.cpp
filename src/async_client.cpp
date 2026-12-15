@@ -88,6 +88,22 @@ void async_client::create()
 async_client::~async_client() { MQTTAsync_destroy(&cli_); }
 
 // --------------------------------------------------------------------------
+// When a v5 server sends a DISCONNECT, the C library (v1.3.17 and later)
+// calls on_disconnected() and then on_connection_lost(), one right after
+// the other, from its receive thread. The consumer queue should only get
+// one event for that, so this marks the client that just queued a
+// 'disconnected' event, and the 'connection lost' that follows is skipped.
+//
+// The connected callback is also called from the receive thread. It clears
+// the mark, so that one left behind can't hide the loss of a later
+// connection.
+//
+// This is not a member of the client to keep the class layout, and thus the
+// ABI, unchanged.
+
+static thread_local const async_client* disconnectQueuedCli = nullptr;
+
+// --------------------------------------------------------------------------
 // Class static callbacks.
 // These are the callbacks directly from the C-lib. In each case the
 // 'context' should be the address of the async_client object that
@@ -106,6 +122,9 @@ void async_client::on_connected(void* context, char* cause)
         return;
 
     async_client* cli = static_cast<async_client*>(context);
+
+    if (disconnectQueuedCli == cli)
+        disconnectQueuedCli = nullptr;
 
     // For connect() and reconnect(), the C library completes the token
     // through its success callback before calling this, and an automatic
@@ -137,16 +156,16 @@ void async_client::on_connected(void* context, char* cause)
     }
 }
 
-// Callback for when the connection is (unecpectedly) lost. This
-// typically happens if the network goes down or if the server drops the
-// connection due to a protocol violation.
+// Callback for when the connection is lost. This typically happens if the
+// network goes down or if the server drops the connection, including when a
+// v5 server sends a DISCONNECT packet.
 //
 // This is called from the MQTTAsync_connectionLost registered via
 // MQTTAsync_setCallbacks().
 //
 // It calls the registered handlers then, if there's a consumer queue, it
-// places a null pointer in the queue to alert the consumer to a closed
-// connection.
+// places a 'connection lost' event in the queue to alert the consumer to a
+// closed connection, unless on_disconnected() just queued an event for it.
 void async_client::on_connection_lost(void* context, char* cause)
 {
     if (!context)
@@ -157,6 +176,11 @@ void async_client::on_connection_lost(void* context, char* cause)
     callback* cb = cli->userCallback_;
     auto& connLostHandler = cli->connLostHandler_;
     auto* que = cli->consumer_queue();
+
+    if (disconnectQueuedCli == cli) {
+        disconnectQueuedCli = nullptr;
+        que = nullptr;
+    }
 
     if (cb || connLostHandler || que) {
         string cause_str = cause ? string(cause) : string();
@@ -200,6 +224,7 @@ void async_client::on_disconnected(
         if (que) {
             try {
                 que->put(disconnected_event{std::move(props), ReasonCode(reasonCode)});
+                disconnectQueuedCli = cli;
             }
             catch (const queue_closed&) {
             }

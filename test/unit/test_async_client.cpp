@@ -1243,6 +1243,137 @@ TEST_CASE("async_client connect listener called once", "[client]")
     cli.disconnect()->wait();
 }
 
+// When a v5 server sends a DISCONNECT, the application is told that the
+// connection was lost, once, even if it only uses the callback. This uses a
+// second client with the same client ID to take over the session.
+
+TEST_CASE("async_client v5 server disconnect", "[client]")
+{
+    using std::chrono::milliseconds;
+
+    struct counter : public callback
+    {
+        std::atomic<int> nlost{0};
+        void connection_lost(const string&) override { ++nlost; }
+    };
+
+    const std::string ID{"test_async_client_v5_disconnect"};
+    const auto connOpts = connect_options_builder::v5().finalize();
+
+    auto wait_until = [](auto pred) {
+        for (int i = 0; i < 100 && !pred(); ++i)
+            std::this_thread::sleep_for(milliseconds(50));
+        return pred();
+    };
+
+    async_client cli{GOOD_SERVER_URI, ID, create_options(MQTTVERSION_5)};
+
+    auto take_over = [&] {
+        async_client other{GOOD_SERVER_URI, ID, create_options(MQTTVERSION_5)};
+        other.connect(connOpts)->wait();
+        REQUIRE(wait_until([&] { return !cli.is_connected(); }));
+        other.disconnect()->wait();
+    };
+
+    SECTION("callback only")
+    {
+        counter cb;
+        cli.set_callback(cb);
+        cli.connect(connOpts)->wait();
+
+        take_over();
+        REQUIRE(wait_until([&] { return cb.nlost > 0; }));
+        std::this_thread::sleep_for(milliseconds(250));
+        REQUIRE(cb.nlost == 1);
+    }
+
+    SECTION("callback and handlers")
+    {
+        counter cb;
+        std::atomic<int> nlost{0}, ndisconnected{0};
+        std::atomic<ReasonCode> reason{ReasonCode::SUCCESS};
+
+        cli.set_callback(cb);
+        cli.set_connection_lost_handler([&](const string&) { ++nlost; });
+        cli.set_disconnected_handler([&](const properties&, ReasonCode rc) {
+            reason = rc;
+            ++ndisconnected;
+        });
+        cli.connect(connOpts)->wait();
+
+        take_over();
+        REQUIRE(wait_until([&] { return cb.nlost > 0 && nlost > 0; }));
+        std::this_thread::sleep_for(milliseconds(250));
+        REQUIRE(cb.nlost == 1);
+        REQUIRE(nlost == 1);
+        REQUIRE(ndisconnected == 1);
+        REQUIRE(reason == ReasonCode::SESSION_TAKEN_OVER);
+    }
+
+    // The queue gets a single event for each disconnect, and the callback
+    // and handlers are still called.
+    SECTION("consumer queue")
+    {
+        std::atomic<int> nlost{0};
+        cli.set_connection_lost_handler([&](const string&) { ++nlost; });
+        cli.start_consuming();
+
+        for (int i = 1; i <= 2; ++i) {
+            event evt;
+            cli.connect(connOpts)->wait();
+            REQUIRE(cli.try_consume_event_for(&evt, milliseconds(5000)));
+            REQUIRE(evt.is_connected());
+
+            take_over();
+            REQUIRE(cli.try_consume_event_for(&evt, milliseconds(5000)));
+            REQUIRE(evt.is_disconnected());
+            REQUIRE(evt.get_disconnected().reasonCode == ReasonCode::SESSION_TAKEN_OVER);
+
+            REQUIRE(wait_until([&] { return nlost == i; }));
+            REQUIRE(!cli.try_consume_event_for(&evt, milliseconds(250)));
+        }
+    }
+
+    SECTION("consume message")
+    {
+        cli.start_consuming();
+        cli.connect(connOpts)->wait();
+        take_over();
+
+        // A single null message for the disconnect
+        const_message_ptr msg = message::create("hello", "hi");
+        REQUIRE(cli.try_consume_message_for(&msg, milliseconds(5000)));
+        REQUIRE(!msg);
+        REQUIRE(!cli.try_consume_message_for(&msg, milliseconds(250)));
+    }
+}
+
+// A v3 server can't send a DISCONNECT, so the queue gets a 'connection
+// lost' event.
+
+TEST_CASE("async_client v3 connection lost event", "[client]")
+{
+    using std::chrono::milliseconds;
+    const std::string ID{"test_async_client_v3_lost"};
+
+    async_client cli{GOOD_SERVER_URI, ID};
+    cli.start_consuming();
+    cli.connect()->wait();
+
+    event evt;
+    REQUIRE(cli.try_consume_event_for(&evt, milliseconds(5000)));
+    REQUIRE(evt.is_connected());
+
+    async_client other{GOOD_SERVER_URI, ID};
+    other.connect()->wait();
+
+    REQUIRE(cli.try_consume_event_for(&evt, milliseconds(5000)));
+    REQUIRE(evt.is_connection_lost());
+    REQUIRE(!cli.try_consume_event_for(&evt, milliseconds(250)));
+
+    other.disconnect()->wait();
+}
+
 TEST_CASE("async_client consumer timeout", "[client]")
 {
     // This just compiling shows #343 fixed.

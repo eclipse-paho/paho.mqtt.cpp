@@ -14,9 +14,14 @@ Behavior changes to be aware of when upgrading (details are in the list below):
 - The listener passed to `connect()` is no longer called again on each automatic reconnect. Use `callback::connected()` or `set_connected_handler()`.
 - `reconnect()` returns a new token, and throws if the client is already connected.
 - Invalid topics and topic filters, and fields too long for the protocol, now throw an `mqtt::exception`.
+- Paho C v1.3.17 or later is now required.
+- `connection_lost()` is now also called when an MQTT v5 server sends a DISCONNECT. The consumer queue still gets a single 'disconnected' event for it.
 
 All changes:
 
+- Bumped the Paho C submodule to v1.3.17, and raised the minimum version required by the CMake build from v1.3.14 to v1.3.17. Among the [fixes in the C library](https://github.com/eclipse-paho/paho.mqtt.c/releases/tag/v1.3.17):
+    - `callback::connection_lost()` and the connection lost handler are now called when an MQTT v5 server sends a DISCONNECT, such as when another client takes over the session ([C #1619](https://github.com/eclipse-paho/paho.mqtt.c/issues/1619)). Before, an application using only those wasn't told that it was disconnected.
+    - Fixed a double free of a QoS 1 or 2 message payload when sending it failed with a socket error.
 - [#395](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/395) Fixed a use-after-free of WebSocket HTTP headers in copies of `connect_options`. A copied or moved object (including the result of `connect_options_builder::finalize()` and the copy made by `async_client::connect()`) kept pointing at the original object's header array, which the C library then read on every connect and reconnect.
 - [#576](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/576) Fixed memory leaks and use of uninitialized memory in `mqtt::property`. The copy and move assignment operators now free the memory the property already owns, so iterating over a `properties` collection no longer leaks on every element. The default-constructed property held by every `properties::const_iterator` is now zero-initialized, so destroying or copying an iterator that was never dereferenced no longer frees or copies garbage pointers.
 - Fixed a use-after-free when restarting the consumer. `async_client::start_consuming()` destroyed and replaced a closed consumer queue while a consumer thread, or a C library callback, could still be using it. The queue is now created once and reused: it is cleared and reopened on restart. The C library callbacks also read the queue pointer under the client's lock.
