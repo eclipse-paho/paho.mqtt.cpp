@@ -45,7 +45,7 @@ All changes:
 - Restored the definition of the `connect_data` default constructor, which was declared but missing since v1.5.0, so code using it failed to link.
 - Documented that TLS hostname verification is off by default, and that it should be turned on with `ssl_options::set_verify(true)` or `ssl_options_builder::verify()` for most applications. The `ssl_publish` example now turns it on. The default is expected to change in a future major release.
 - Fixed unbounded memory growth in the synchronous `client` when a callback is set. `client::connect()` always started the consumer queue, so every incoming message was delivered to the callback *and* kept in the queue, which nothing read. Now `connect()` only starts the queue if no callback was set. An application that uses a callback and also reads messages with `consume_message()` must now call `start_consuming()` itself.
-- [#465](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/465), [#551](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/551) Fixed `reconnect()`:
+- [#465](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/465), [#521](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/521), [#551](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/551) Fixed `reconnect()`:
     - A failed reconnect never completed its token, so `wait()` blocked forever, the listener's `on_failure()` was never called, and the sync `client::reconnect()` threw `timeout_error` instead of the real error. The C library's reconnect function can't report a failure, so `reconnect()` now starts a new connect with the previous options.
     - `reconnect()` now returns a new token, which keeps the listener and user context of the previous connect token. Its `get_connect_response()` returns the response from the new connection, rather than the previous one.
     - `reconnect()` works after a manual `disconnect()`, including when automatic reconnect is enabled.
@@ -55,6 +55,7 @@ All changes:
 - The event consume functions, `consume_event()`, `try_consume_event()`, and the event-returning `try_consume_event_for()` and `try_consume_event_until()`, now throw "Consumer not started" if consuming wasn't started, instead of dereferencing a null queue.
 - Added the missing definition of the `connect_data` copy constructor.
 - Fixed doxygen warnings for missing params, etc, and for obsolete tags as of Doxygen v1.9.8
+- [#566](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/566) Fixed the CMake error "export called with target ... that is not in any export set" when a parent project builds both this library and the Paho C library, such as with `FetchContent`, and `PAHO_WITH_MQTT_C` is off. In that case the targets are only exported by the install, and not from the build tree.
 - [#570](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/570) Added PAHO_ENABLE_CPACK option for CMake to allow users to disable CPack configuration
 - Updated the GitHub Actions CI to build on macOS and to use Catch2 v3
 
