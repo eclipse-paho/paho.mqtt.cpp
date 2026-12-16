@@ -47,8 +47,13 @@ void async_client::create()
 
     // The C client, when created for v5, can accommodate any version for
     // connections. This leaves the version solely to the connection.
+    //
+    // But if messages can be queued before connecting, the C client needs to
+    // have the actual version from the start. It's used to name the messages
+    // in persistence, and if it changed, they would never be removed.
     auto copts{opts.opts_};
-    copts.MQTTVersion = MQTTVERSION_5;
+    if (!is_version_locked())
+        copts.MQTTVersion = MQTTVERSION_5;
 
     auto serverURI = opts.get_server_uri();
     auto clientId = opts.get_client_id();
@@ -91,6 +96,76 @@ void async_client::create()
 }
 
 async_client::~async_client() { MQTTAsync_destroy(&cli_); }
+
+// --------------------------------------------------------------------------
+// MQTT version
+
+bool async_client::is_version_locked() const
+{
+    const auto& copts = createOpts_.opts_;
+    return createOpts_.is_mqtt_version_set() && to_bool(copts.sendWhileDisconnected) &&
+           to_bool(copts.allowDisconnectedSendAtAnyTime);
+}
+
+void async_client::prepare_connect(connect_options& opts) const
+{
+    const int ver = createOpts_.mqtt_version();
+
+    if (createOpts_.is_mqtt_version_set())
+        opts.apply_client_version(ver);
+
+    // A client created for any v3.x can use a specific one.
+    const int connVer = opts.opts_.MQTTVersion;
+    const bool anyV3 = (ver == MQTTVERSION_DEFAULT && connVer < MQTTVERSION_5);
+
+    if (is_version_locked() && connVer != ver && !anyV3) {
+        throw exception(
+            MQTTASYNC_WRONG_MQTT_VERSION,
+            "The MQTT version to connect is not the one used to create the client"
+        );
+    }
+
+    // The C lib is very picky about version and clean start/session
+    if (connVer < MQTTVERSION_5)
+        opts.opts_.cleanstart = 0;
+    else
+        opts.opts_.cleansession = 0;
+}
+
+void async_client::start_connect()
+{
+    // These need to be set before the connection can complete, since the
+    // application could publish from a callback.
+    const int prevVersion = mqttVersion_;
+    const bool prevRequested = connectRequested_;
+
+    mqttVersion_ = connOpts_.opts_.MQTTVersion;
+    connectRequested_ = true;
+
+    int rc = MQTTAsync_connect(cli_, &connOpts_.opts_);
+
+    if (rc != MQTTASYNC_SUCCESS) {
+        mqttVersion_ = prevVersion;
+        connectRequested_ = prevRequested;
+        remove_token(connTok_);
+        connTok_.reset();
+        throw exception(rc);
+    }
+}
+
+void async_client::check_publish_version() const
+{
+    const auto& copts = createOpts_.opts_;
+
+    if (!connectRequested_ && !createOpts_.is_mqtt_version_set() &&
+        to_bool(copts.sendWhileDisconnected) &&
+        to_bool(copts.allowDisconnectedSendAtAnyTime)) {
+        throw exception(
+            MQTTASYNC_WRONG_MQTT_VERSION,
+            "Publishing before connect() requires the MQTT version in the create options"
+        );
+    }
+}
 
 // --------------------------------------------------------------------------
 // Class static callbacks.
@@ -448,13 +523,7 @@ token_ptr async_client::connect(connect_options opts)
 {
     // TODO: We should update the MQTT version from the response
     //  	(when the server confirms the requested version)
-    mqttVersion_ = opts.opts_.MQTTVersion;
-
-    // The C lib is very picky about version and clean start/session
-    if (opts.opts_.MQTTVersion < 5)
-        opts.opts_.cleanstart = 0;
-    else
-        opts.opts_.cleansession = 0;
+    prepare_connect(opts);
 
     // TODO: If connTok_ is non-null, there could be a pending connect
     // which might complete after creating/assigning a new one. If that
@@ -469,13 +538,7 @@ token_ptr async_client::connect(connect_options opts)
 
     // TODO: Lock!
     connOpts_ = std::move(opts);
-    int rc = MQTTAsync_connect(cli_, &connOpts_.opts_);
-
-    if (rc != MQTTASYNC_SUCCESS) {
-        remove_token(connTok_);
-        connTok_.reset();
-        throw exception(rc);
-    }
+    start_connect();
 
     UNUSED(tmpTok);
     return connTok_;
@@ -483,14 +546,7 @@ token_ptr async_client::connect(connect_options opts)
 
 token_ptr async_client::connect(connect_options opts, void* userContext, iaction_listener& cb)
 {
-    // Remember the requested protocol version
-    mqttVersion_ = opts.opts_.MQTTVersion;
-
-    // The C lib is very picky about version and clean start/session
-    if (opts.opts_.MQTTVersion < 5)
-        opts.opts_.cleanstart = 0;
-    else
-        opts.opts_.cleansession = 0;
+    prepare_connect(opts);
 
     // Keep the old connTok_ alive (see above)
     auto tmpTok = connTok_;
@@ -500,13 +556,7 @@ token_ptr async_client::connect(connect_options opts, void* userContext, iaction
     opts.set_token(connTok_);
 
     connOpts_ = std::move(opts);
-    int rc = MQTTAsync_connect(cli_, &connOpts_.opts_);
-
-    if (rc != MQTTASYNC_SUCCESS) {
-        remove_token(connTok_);
-        connTok_.reset();
-        throw exception(rc);
-    }
+    start_connect();
 
     UNUSED(tmpTok);
     return connTok_;
@@ -660,6 +710,7 @@ delivery_token_ptr async_client::publish(
 delivery_token_ptr async_client::publish(const_message_ptr msg)
 {
     msg->validate_topic();
+    check_publish_version();
 
     auto tok = delivery_token::create(*this, msg);
     add_token(tok);
@@ -685,6 +736,7 @@ delivery_token_ptr async_client::publish(
 )
 {
     msg->validate_topic();
+    check_publish_version();
 
     delivery_token_ptr tok = delivery_token::create(*this, msg, userContext, cb);
     add_token(tok);

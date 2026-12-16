@@ -191,6 +191,8 @@ private:
     consumer_queue_type que_;
     /** Whether the application was told that the current connection ended */
     std::atomic<bool> disconnectReported_{false};
+    /** Whether the application has requested a connection */
+    std::atomic<bool> connectRequested_{false};
 
     /**
      * Gets the consumer queue, if any, for use by the C library callbacks.
@@ -240,6 +242,23 @@ private:
      * @throw exception if an argument is invalid
      */
     void create();
+    /** Whether the client can only connect with the version it was created with */
+    bool is_version_locked() const;
+    /**
+     * Resolves the MQTT version to use for a connection.
+     * @throw exception if it conflicts with the version of the client.
+     */
+    void prepare_connect(connect_options& opts) const;
+    /**
+     * Starts a connection using the cached options.
+     * @throw exception if the C library rejects the request
+     */
+    void start_connect();
+    /**
+     * Checks that the MQTT version is known, so that a message can be queued.
+     * @throw exception if publishing before connect() without a version.
+     */
+    void check_publish_version() const;
 
 public:
     /**
@@ -371,6 +390,8 @@ public:
     void set_update_connection_handler(update_connection_handler cb);
     /**
      * Connects to an MQTT server using the default options.
+     * This uses the MQTT version from the create options, if it was set
+     * there, or v3.x otherwise.
      * @return token used to track and wait for the connect to complete. The
      *  	   token will be passed to any callback that has been set.
      * @throw exception for non security related problems
@@ -379,6 +400,14 @@ public:
     token_ptr connect() override;
     /**
      * Connects to an MQTT server using the provided connect options.
+     *
+     * If the connect options don't specify the MQTT version, this uses the
+     * one from the create options, if it was set there, or v3.x otherwise.
+     *
+     * If the client was created with a specific version and the option to
+     * publish at any time, it can only connect with that version. Any other
+     * is rejected with the error MQTTASYNC_WRONG_MQTT_VERSION.
+     *
      * @param options a set of connection parameters that override the
      *  			  defaults.
      * @return token used to track and wait for the connect to complete. The

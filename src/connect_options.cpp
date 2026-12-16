@@ -67,6 +67,8 @@ static binary_ref secure_copy(const binary_ref& pwd)
 connect_options::connect_options(int ver /*=MQTTVERSION_DEFAULT*/)
 {
     opts_ = (ver < MQTTVERSION_5) ? DFLT_C_STRUCT : DFLT_C_STRUCT5;
+    opts_.MQTTVersion = ver;
+    versionSet_ = (ver != MQTTVERSION_DEFAULT);
 }
 
 connect_options::connect_options(
@@ -87,7 +89,8 @@ connect_options::connect_options(const connect_options& opt)
       props_(opt.props_),
       httpHeaders_(opt.httpHeaders_),
       httpProxy_(opt.httpProxy_),
-      httpsProxy_(opt.httpsProxy_)
+      httpsProxy_(opt.httpsProxy_),
+      versionSet_(opt.versionSet_)
 {
     if (opts_.will)
         set_will(opt.will_);
@@ -109,7 +112,8 @@ connect_options::connect_options(connect_options&& opt)
       props_(std::move(opt.props_)),
       httpHeaders_(std::move(opt.httpHeaders_)),
       httpProxy_(std::move(opt.httpProxy_)),
-      httpsProxy_(std::move(opt.httpsProxy_))
+      httpsProxy_(std::move(opt.httpsProxy_)),
+      versionSet_(opt.versionSet_)
 {
     if (opts_.will)
         opts_.will = &will_.opts_;
@@ -209,6 +213,7 @@ connect_options& connect_options::operator=(const connect_options& opt)
     httpHeaders_ = opt.httpHeaders_;
     httpProxy_ = opt.httpProxy_;
     httpsProxy_ = opt.httpsProxy_;
+    versionSet_ = opt.versionSet_;
 
     update_c_struct();
     return *this;
@@ -237,6 +242,7 @@ connect_options& connect_options::operator=(connect_options&& opt)
     httpHeaders_ = std::move(opt.httpHeaders_);
     httpProxy_ = std::move(opt.httpProxy_);
     httpsProxy_ = std::move(opt.httpsProxy_);
+    versionSet_ = opt.versionSet_;
 
     update_c_struct();
     return *this;
@@ -348,11 +354,34 @@ void connect_options::set_servers(const_string_collection_ptr serverURIs)
 void connect_options::set_mqtt_version(int mqttVersion)
 {
     opts_.MQTTVersion = mqttVersion;
+    versionSet_ = true;
 
     if (mqttVersion < MQTTVERSION_5)
         opts_.cleanstart = 0;
     else
         opts_.cleansession = 0;
+}
+
+void connect_options::apply_client_version(int ver)
+{
+    if (versionSet_) {
+        // A request for any v3.x uses the specific one from the client
+        if (opts_.MQTTVersion == MQTTVERSION_DEFAULT && ver < MQTTVERSION_5)
+            opts_.MQTTVersion = ver;
+        return;
+    }
+
+    const bool clean = to_bool(opts_.cleansession);
+    set_mqtt_version(ver);
+
+    if (ver >= MQTTVERSION_5) {
+        // A v3 persistent session is the same as a v5 session that isn't
+        // started clean, and doesn't expire.
+        opts_.cleanstart = to_int(clean);
+        if (!clean)
+            props_.add({property::SESSION_EXPIRY_INTERVAL, uint32_t(0xFFFFFFFF)});
+        update_c_struct();
+    }
 }
 
 void connect_options::set_automatic_reconnect(int minRetryInterval, int maxRetryInterval)
@@ -367,6 +396,7 @@ void connect_options::set_properties(const properties& props)
     props_ = props;
     opts_.connectProperties = const_cast<MQTTProperties*>(&props_.c_struct());
     opts_.MQTTVersion = MQTTVERSION_5;
+    versionSet_ = true;
 }
 
 void connect_options::set_properties(properties&& props)
@@ -374,6 +404,7 @@ void connect_options::set_properties(properties&& props)
     props_ = std::move(props);
     opts_.connectProperties = const_cast<MQTTProperties*>(&props_.c_struct());
     opts_.MQTTVersion = MQTTVERSION_5;
+    versionSet_ = true;
 }
 
 void connect_options::set_http_proxy(const string& httpProxy)

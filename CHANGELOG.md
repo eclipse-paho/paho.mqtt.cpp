@@ -16,6 +16,8 @@ Behavior changes to be aware of when upgrading (details are in the list below):
 - Invalid topics and topic filters, and fields too long for the protocol, now throw an `mqtt::exception`.
 - Paho C v1.3.17 or later is now required.
 - `connection_lost()` is now called when an MQTT v5 server sends a DISCONNECT, but only if the application uses neither a disconnected handler nor the consumer queue. Those still get a 'disconnected' notification, and no 'connection lost', as before.
+- If the MQTT version is set in the `create_options`, it's now also used to connect when the `connect_options` don't have a version. Before, that connected with v3.1.1.
+- To publish before calling `connect()`, the MQTT version must be set in the `create_options`, and the client can then only connect with that version.
 
 All changes:
 
@@ -51,6 +53,14 @@ All changes:
     - `reconnect()` works after a manual `disconnect()`, including when automatic reconnect is enabled.
     - `reconnect()` now throws if the client is already connected. Before, it returned a token that never completed.
 - [#579](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/579) Fixed the connect listener being called twice for each successful connect. The C library completes the connect token, and the client's "connected" callback completed it again whenever a callback, connected handler or consumer was set. The token is now only completed there if it isn't already. As a result, the listener of the original `connect()` is no longer called again on each automatic reconnect; use `callback::connected()` or `set_connected_handler()` to be notified of those.
+- Fixed publishing messages before calling `connect()`, with a client created to allow it with `send_while_disconnected(true, true)`:
+    - With persistence and a v3 connection, the messages were never removed from persistence, so they were sent again each time that the application restarted.
+    - If the client was created for v3, `publish()` failed with "Options for wrong MQTT version".
+    - The MQTT version must now be set in the `create_options`, or `publish()` throws an exception with the code `MQTTASYNC_WRONG_MQTT_VERSION`. The client can then only connect with that version, and `connect()` throws the same error for any other. This isn't required to publish after calling `connect()`, even if the connection isn't complete.
+- The MQTT version no longer needs to be set in both the `create_options` and `connect_options`. If it's only in the `create_options`, `connect()` uses that. For v5, the clean session setting is converted to the equivalent clean start and session expiry.
+- Added `create_options::is_mqtt_version_set()`.
+- Fixed QoS 1 and 2 publishes that never completed with a user-defined persistence class whose `remove()` throws an exception if the key doesn't exist, such as the one in the `sync_publish` example. The C library routinely removes keys that don't exist, so that is no longer reported to it as an error.
+- Fixed the `connect_options` and `connect_options_builder` constructors, which ignored a version of `MQTTVERSION_3_1` or `MQTTVERSION_3_1_1`, and used the default.
 - A successful completion of a token now clears any reason code and error message left from an earlier failure, so a token can no longer report success to its listener and then throw from `wait()`.
 - The event consume functions, `consume_event()`, `try_consume_event()`, and the event-returning `try_consume_event_for()` and `try_consume_event_until()`, now throw "Consumer not started" if consuming wasn't started, instead of dereferencing a null queue.
 - Added the missing definition of the `connect_data` copy constructor.

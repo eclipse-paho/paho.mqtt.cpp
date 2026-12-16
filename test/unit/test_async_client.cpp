@@ -1245,59 +1245,223 @@ TEST_CASE("async_client connect listener called once", "[client]")
 
 // If the client is created to allow it, messages can be published before the
 // client is connected. They're buffered, then sent in order when it connects.
+// That requires the MQTT version when creating the client, which is then the
+// only one that can be used to connect.
+
+static create_options early_create_options(int ver, const persistence_type& persist)
+{
+    return create_options_builder()
+        .server_uri(GOOD_SERVER_URI)
+        .client_id("test_async_client_pub_early")
+        .persistence(persist)
+        .mqtt_version(ver)
+        .send_while_disconnected(true, true)
+        .max_buffered_messages(10)
+        .finalize();
+}
+
+static int connect_error(async_client& cli, const connect_options& opts)
+{
+    try {
+        cli.connect(opts)->wait();
+    }
+    catch (const mqtt::exception& exc) {
+        return exc.get_return_code();
+    }
+    return MQTTASYNC_SUCCESS;
+}
 
 TEST_CASE("async_client publish before connected", "[client]")
 {
     using std::chrono::milliseconds;
 
-    const std::string PUB_ID{"test_async_client_pub_early"};
-    const std::string SUB_ID{"test_async_client_sub_early"};
     const std::string EARLY_TOPIC{"paho/cpp/test/publish_before_connected"};
     const int N_MSG = 5;
 
     SECTION("not allowed by default")
     {
-        async_client cli{GOOD_SERVER_URI, PUB_ID};
+        async_client cli{GOOD_SERVER_URI, CLIENT_ID};
         REQUIRE_THROWS_AS(cli.publish(EARLY_TOPIC, "0", 1, 1, false), mqtt::exception);
     }
 
-    SECTION("buffered and sent")
+    SECTION("requires a version")
     {
         auto createOpts = create_options_builder()
                               .server_uri(GOOD_SERVER_URI)
-                              .client_id(PUB_ID)
+                              .client_id(CLIENT_ID)
                               .send_while_disconnected(true, true)
-                              .max_buffered_messages(N_MSG)
                               .finalize();
-
-        async_client sub{GOOD_SERVER_URI, SUB_ID};
-        sub.start_consuming();
-        sub.connect()->wait();
-        sub.subscribe(EARLY_TOPIC, 1)->wait();
-
         async_client cli{createOpts};
-        std::vector<delivery_token_ptr> toks;
 
-        for (int i = 0; i < N_MSG; ++i)
-            toks.push_back(cli.publish(EARLY_TOPIC, std::to_string(i), 1, false));
-
-        // Nothing can be sent yet
-        REQUIRE(!cli.is_connected());
-        for (const auto& tok : toks) REQUIRE(!tok->is_complete());
-
-        cli.connect()->wait();
-
-        for (const auto& tok : toks) REQUIRE(tok->wait_for(milliseconds(5000)));
-
-        for (int i = 0; i < N_MSG; ++i) {
-            const_message_ptr msg;
-            REQUIRE(sub.try_consume_message_for(&msg, milliseconds(5000)));
-            REQUIRE(msg);
-            REQUIRE(msg->to_string() == std::to_string(i));
+        int rc = MQTTASYNC_SUCCESS;
+        try {
+            cli.publish(EARLY_TOPIC, "0", 1, 1, false);
         }
+        catch (const mqtt::exception& exc) {
+            rc = exc.get_return_code();
+        }
+        REQUIRE(rc == MQTTASYNC_WRONG_MQTT_VERSION);
+        REQUIRE(cli.get_pending_delivery_tokens().empty());
 
+        // But it's fine once a connection is requested
+        auto connTok = cli.connect(connect_options::v5());
+        auto tok = cli.publish(EARLY_TOPIC, "0", 1, 1, false);
+        connTok->wait();
+        REQUIRE(tok->wait_for(milliseconds(5000)));
         cli.disconnect()->wait();
-        sub.disconnect()->wait();
+    }
+
+    SECTION("buffered, sent once, and removed from persistence")
+    {
+        for (int ver : {MQTTVERSION_DEFAULT, MQTTVERSION_3_1_1, MQTTVERSION_5}) {
+            CAPTURE(ver);
+
+            async_client sub{GOOD_SERVER_URI, "test_async_client_sub_early"};
+            sub.start_consuming();
+            sub.connect()->wait();
+            sub.subscribe(EARLY_TOPIC, 1)->wait();
+
+            mock_persistence persist;
+            {
+                async_client cli{early_create_options(ver, &persist)};
+                std::vector<delivery_token_ptr> toks;
+
+                for (int i = 0; i < N_MSG; ++i)
+                    toks.push_back(cli.publish(EARLY_TOPIC, std::to_string(i), 1, false));
+
+                // Nothing can be sent yet
+                REQUIRE(!cli.is_connected());
+                for (const auto& tok : toks) REQUIRE(!tok->is_complete());
+                REQUIRE(persist.keys().size() == size_t(N_MSG));
+
+                // This uses the version from the create options
+                cli.connect()->wait();
+                REQUIRE(cli.mqtt_version() == ver);
+
+                for (const auto& tok : toks) REQUIRE(tok->wait_for(milliseconds(5000)));
+                cli.disconnect()->wait();
+            }
+
+            for (int i = 0; i < N_MSG; ++i) {
+                const_message_ptr msg;
+                REQUIRE(sub.try_consume_message_for(&msg, milliseconds(5000)));
+                REQUIRE(msg);
+                REQUIRE(msg->to_string() == std::to_string(i));
+            }
+
+            // Nothing is left to be sent again by the next client
+            REQUIRE(persist.keys().size() == 0);
+            sub.disconnect()->wait();
+        }
+    }
+
+    SECTION("can't connect with another version")
+    {
+        const int WRONG = MQTTASYNC_WRONG_MQTT_VERSION;
+        {
+            async_client cli{early_create_options(MQTTVERSION_5, NO_PERSISTENCE)};
+            REQUIRE(connect_error(cli, connect_options::v3()) == WRONG);
+            REQUIRE(connect_error(cli, connect_options(MQTTVERSION_3_1_1)) == WRONG);
+            REQUIRE(cli.mqtt_version() == MQTTVERSION_5);
+
+            // The client is still usable
+            REQUIRE(connect_error(cli, connect_options::v5()) == MQTTASYNC_SUCCESS);
+            cli.disconnect()->wait();
+        }
+        {
+            async_client cli{early_create_options(MQTTVERSION_3_1_1, NO_PERSISTENCE)};
+            REQUIRE(connect_error(cli, connect_options::v5()) == WRONG);
+            REQUIRE(connect_error(cli, connect_options(MQTTVERSION_3_1)) == WRONG);
+
+            // Any v3 is a match
+            REQUIRE(connect_error(cli, connect_options::v3()) == MQTTASYNC_SUCCESS);
+            REQUIRE(cli.mqtt_version() == MQTTVERSION_3_1_1);
+            cli.disconnect()->wait();
+        }
+    }
+}
+
+// The mock persistence throws when removing a key that doesn't exist, which the
+// C library does for every acknowledged message.
+
+TEST_CASE("async_client publish with user persistence", "[client]")
+{
+    for (int ver : {MQTTVERSION_3_1_1, MQTTVERSION_5}) {
+        for (int qos : {0, 1, 2}) {
+            CAPTURE(ver, qos);
+
+            mock_persistence persist;
+            async_client cli{GOOD_SERVER_URI, CLIENT_ID, &persist};
+            cli.connect(connect_options(ver))->wait();
+
+            auto tok = cli.publish("paho/cpp/test/user_persistence", "hi", 2, qos, false);
+            REQUIRE(tok->wait_for(std::chrono::milliseconds(5000)));
+            REQUIRE(persist.keys().size() == 0);
+
+            cli.disconnect()->wait();
+        }
+    }
+}
+
+// If the connect options don't have a version, the one from the create options
+// is used.
+
+TEST_CASE("async_client connect version", "[client]")
+{
+    const auto NO_VER = connect_options{};
+
+    auto connect_version = [](async_client& cli, const connect_options& opts) {
+        int ver = cli.connect(opts)->get_connect_response().get_mqtt_version();
+        REQUIRE(cli.mqtt_version() == ver);
+        cli.disconnect()->wait();
+        return ver;
+    };
+
+    SECTION("no create version")
+    {
+        async_client cli{GOOD_SERVER_URI, CLIENT_ID};
+        REQUIRE(connect_version(cli, connect_options::v5()) == MQTTVERSION_5);
+        REQUIRE(connect_error(cli, NO_VER) == MQTTASYNC_SUCCESS);
+        REQUIRE(cli.mqtt_version() == MQTTVERSION_DEFAULT);
+        cli.disconnect()->wait();
+    }
+
+    SECTION("create version")
+    {
+        async_client cli5{GOOD_SERVER_URI, CLIENT_ID, create_options(MQTTVERSION_5)};
+        REQUIRE(connect_version(cli5, NO_VER) == MQTTVERSION_5);
+
+        // An explicit version in the connect options is still used
+        REQUIRE(
+            connect_version(cli5, connect_options(MQTTVERSION_3_1_1)) == MQTTVERSION_3_1_1
+        );
+
+        async_client cli4{GOOD_SERVER_URI, CLIENT_ID, create_options(MQTTVERSION_3_1_1)};
+        REQUIRE(connect_version(cli4, connect_options::v5()) == MQTTVERSION_5);
+        REQUIRE(connect_version(cli4, NO_VER) == MQTTVERSION_3_1_1);
+    }
+
+    SECTION("clean session is kept for v5")
+    {
+        async_client cli{
+            GOOD_SERVER_URI, "test_async_client_session", create_options(MQTTVERSION_5)
+        };
+        const auto keep = connect_options_builder().clean_session(false).finalize();
+
+        auto session_present = [&cli](const connect_options& opts) {
+            bool present = cli.connect(opts)->get_connect_response().is_session_present();
+            REQUIRE(cli.mqtt_version() == MQTTVERSION_5);
+            cli.disconnect()->wait();
+            return present;
+        };
+
+        session_present(NO_VER);
+        REQUIRE(!session_present(keep));
+        REQUIRE(session_present(keep));
+
+        // Clean again, and don't leave a session on the server
+        REQUIRE(!session_present(NO_VER));
+        REQUIRE(!session_present(NO_VER));
     }
 }
 

@@ -732,6 +732,14 @@ TEST_CASE("set_token", "[options]")
     }
 }
 
+TEST_CASE("connect_options version ctor", "[options]")
+{
+    for (int ver : {MQTTVERSION_DEFAULT, MQTTVERSION_3_1, MQTTVERSION_3_1_1, MQTTVERSION_5}) {
+        REQUIRE(connect_options(ver).get_mqtt_version() == ver);
+        REQUIRE(connect_options_builder(ver).finalize().get_mqtt_version() == ver);
+    }
+}
+
 // ----------------------------------------------------------------------
 // Test the builder constructors
 // ----------------------------------------------------------------------

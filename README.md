@@ -61,6 +61,8 @@ Some of these fixes change behavior that existing applications might rely on:
 - The sync `client::connect()` no longer starts the consumer queue if a callback is set. An application that uses both must call `start_consuming()` itself.
 - The listener passed to `connect()` is no longer called on each automatic reconnect. Use `callback::connected()` or `set_connected_handler()` instead.
 - `reconnect()` returns a new token, and throws if the client is already connected.
+- If the MQTT version is set in the `create_options`, it's also used to connect when the `connect_options` don't have a version. Before, that connected with v3.1.1.
+- To publish before calling `connect()`, the MQTT version must be set in the `create_options`. The client can then only connect with that version.
 
 For the full list of updates in each release, see the [CHANGELOG](https://github.com/eclipse-paho/paho.mqtt.cpp/blob/master/CHANGELOG.md).
 
