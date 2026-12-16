@@ -44,6 +44,7 @@ The v1.7.x releases are mostly about reliability, with a large number of bug fix
     - Fixed unbounded memory growth in the sync `client` when using a callback.
 - Connecting and reconnecting:
     - `reconnect()` now reports failures instead of hanging, returns the new connect response, and works after a manual `disconnect()`.
+    - `reconnect()` can be called from the disconnected handler, which now runs after the connection is closed.
     - The connect listener is no longer called twice for each connection.
     - `connection_lost()` is now called when an MQTT v5 server sends a DISCONNECT, if the application uses neither a disconnected handler nor the consumer queue.
 - Consumers and events:

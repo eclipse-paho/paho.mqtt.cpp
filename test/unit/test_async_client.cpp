@@ -1533,6 +1533,61 @@ TEST_CASE("async_client v5 server disconnect", "[client]")
         REQUIRE(reason == ReasonCode::SESSION_TAKEN_OVER);
     }
 
+    // The connection is already closed when the handler is called, so it can
+    // use the reason code to decide whether to reconnect, and then do it.
+    SECTION("reconnect from disconnected handler")
+    {
+        std::atomic<int> nlost{0}, ndisconnected{0}, nfail{0};
+        std::atomic<bool> connected{false};
+
+        cli.set_connection_lost_handler([&](const string&) { ++nlost; });
+        cli.set_disconnected_handler([&](const properties&, ReasonCode rc) {
+            connected = cli.is_connected();
+            try {
+                if (rc == ReasonCode::SESSION_TAKEN_OVER)
+                    cli.reconnect();
+            }
+            catch (const std::exception&) {
+                ++nfail;
+            }
+            ++ndisconnected;
+        });
+        cli.connect(connOpts)->wait();
+
+        // The client reconnects each time, which disconnects the other one.
+        for (int i = 1; i <= 3; ++i) {
+            async_client other{GOOD_SERVER_URI, ID, create_options(MQTTVERSION_5)};
+            other.connect(connOpts)->wait();
+
+            REQUIRE(wait_until([&] { return ndisconnected == i; }));
+            REQUIRE(!connected);
+            REQUIRE(nfail == 0);
+            REQUIRE(wait_until([&] { return cli.is_connected(); }));
+            REQUIRE(wait_until([&] { return !other.is_connected(); }));
+        }
+
+        std::this_thread::sleep_for(milliseconds(250));
+        REQUIRE(cli.is_connected());
+        REQUIRE(ndisconnected == 3);
+        REQUIRE(nlost == 0);
+        cli.disconnect()->wait();
+    }
+
+    // Stopping the consumer doesn't disable the disconnected handler
+    SECTION("disconnected handler after consuming")
+    {
+        std::atomic<int> ndisconnected{0};
+        cli.set_disconnected_handler([&](const properties&, ReasonCode) { ++ndisconnected; });
+        cli.start_consuming();
+        cli.connect(connOpts)->wait();
+        cli.stop_consuming();
+
+        take_over();
+        REQUIRE(wait_until([&] { return ndisconnected > 0; }));
+        std::this_thread::sleep_for(milliseconds(250));
+        REQUIRE(ndisconnected == 1);
+    }
+
     // Each connection is reported on its own, even without anything to
     // handle the 'connected' notification.
     SECTION("connection lost handler, repeated")

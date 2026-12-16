@@ -189,8 +189,8 @@ private:
     std::list<delivery_token_ptr> pendingDeliveryTokens_;
     /** A queue of messages for consumer API */
     consumer_queue_type que_;
-    /** Whether the application was told that the current connection ended */
-    std::atomic<bool> disconnectReported_{false};
+    /** A DISCONNECT from the server, to report when the connection is closed */
+    std::unique_ptr<disconnected_event> pendingDisconnect_;
     /** Whether the application has requested a connection */
     std::atomic<bool> connectRequested_{false};
 
@@ -242,6 +242,8 @@ private:
      * @throw exception if an argument is invalid
      */
     void create();
+    /** Tells the application about a DISCONNECT from the server, if there is one */
+    bool report_disconnected();
     /** Whether the client can only connect with the version it was created with */
     bool is_version_locked() const;
     /**
@@ -366,10 +368,12 @@ public:
      *
      * Only an MQTT v5 server can send one. When this is called, the
      * connection lost callback and handler are not, so an application that
-     * reconnects manually needs to do so for both. Don't call connect() or
-     * reconnect() directly from this handler, though; signal another thread
-     * to do it. The C library is still closing the old connection, and would
-     * report its failure to the new connect token.
+     * reconnects manually needs to do so for both.
+     *
+     * The connection is already closed when this is called, so it can start
+     * a new one with connect() or reconnect(), perhaps depending on the
+     * reason code. As with any callback, though, it must not wait on the
+     * returned token or let an exception escape.
      *
      * @param cb Callback for when the disconnect packet is received.
      */

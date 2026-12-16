@@ -86,10 +86,15 @@ void async_client::create()
             persist_.get(), &copts
         );
     }
-    // This is always installed, even if the application doesn't use it, since
-    // it resets the disconnect state for each new connection.
+    // These are always installed, even if the application doesn't use them,
+    // since they're needed to report a DISCONNECT from the server.
     if (rc == MQTTASYNC_SUCCESS)
         rc = MQTTAsync_setConnected(cli_, this, &async_client::on_connected);
+
+    if (rc == MQTTASYNC_SUCCESS)
+        rc = MQTTAsync_setConnectionLostCallback(
+            cli_, this, &async_client::on_connection_lost
+        );
 
     if (rc != MQTTASYNC_SUCCESS)
         throw exception(rc);
@@ -187,8 +192,9 @@ void async_client::on_connected(void* context, char* cause)
 
     async_client* cli = static_cast<async_client*>(context);
 
-    // A new connection, so the next disconnect should be reported
-    cli->disconnectReported_ = false;
+    // A disconnect is normally reported when the previous connection closes.
+    // This is only in case the C library didn't tell us that it did.
+    cli->report_disconnected();
 
     // For connect() and reconnect(), the C library completes the token
     // through its success callback before calling this, and an automatic
@@ -224,11 +230,13 @@ void async_client::on_connected(void* context, char* cause)
 // network goes down or if the server drops the connection.
 //
 // The C library (v1.3.17 and later) also calls this when a v5 server sends a
-// DISCONNECT packet, right after it calls on_disconnected(). If that already
-// told the application about it, then this does nothing.
+// DISCONNECT packet, after it calls on_disconnected() and then closes the
+// connection. That is reported to the application as a disconnect, if it has
+// a disconnected handler or is consuming events. Otherwise it's reported as a
+// lost connection.
 //
-// This is called from the MQTTAsync_connectionLost registered via
-// MQTTAsync_setCallbacks().
+// This is called from the MQTTAsync_connectionLost registered when the
+// client is created.
 //
 // It calls the registered handlers then, if there's a consumer queue, it
 // places a 'connection lost' event in the queue to alert the consumer to a
@@ -240,7 +248,7 @@ void async_client::on_connection_lost(void* context, char* cause)
 
     async_client* cli = static_cast<async_client*>(context);
 
-    if (cli->disconnectReported_.exchange(true))
+    if (cli->report_disconnected())
         return;
 
     callback* cb = cli->userCallback_;
@@ -269,9 +277,10 @@ void async_client::on_connection_lost(void* context, char* cause)
 // Callback from the C lib for when a disconnect packet is received from
 // the server.
 //
-// If this reports the disconnect to the application, through the handler or
-// the consumer queue, then the connection lost callbacks are not called for
-// it. An application that uses neither gets connection lost, instead.
+// At this point the client still counts as connected, so the application
+// couldn't reconnect from its handler. The C library closes the connection
+// next, then calls on_connection_lost(), so this saves the information from
+// the packet to be reported from there.
 void async_client::on_disconnected(
     void* context, MQTTProperties* cprops, MQTTReasonCodes reasonCode
 )
@@ -281,26 +290,18 @@ void async_client::on_disconnected(
 
     async_client* cli = static_cast<async_client*>(context);
 
-    auto& disconnectedHandler = cli->disconnectedHandler_;
-    auto* que = cli->consumer_queue();
+    auto evt = std::make_unique<disconnected_event>();
+    evt->props = properties(*cprops);
+    evt->reasonCode = ReasonCode(reasonCode);
 
-    if (disconnectedHandler || que) {
-        properties props(*cprops);
-
-        if (disconnectedHandler) {
-            cli->disconnectReported_ = true;
-            disconnectedHandler(props, ReasonCode(reasonCode));
-        }
-
-        if (que) {
-            try {
-                que->put(disconnected_event{std::move(props), ReasonCode(reasonCode)});
-                cli->disconnectReported_ = true;
-            }
-            catch (const queue_closed&) {
-            }
-        }
+    {
+        guard g(cli->lock_);
+        cli->pendingDisconnect_ = std::move(evt);
     }
+
+    // Without a connection to lose, on_connection_lost() won't be called.
+    if (!cli->is_connected())
+        cli->report_disconnected();
 }
 
 // Callback for when a subscribed message arrives.
@@ -387,6 +388,41 @@ int async_client::on_update_connection(void* context, MQTTAsync_connectData* cda
 // --------------------------------------------------------------------------
 // Private methods
 
+// Reports a DISCONNECT packet from the server, if there is one that the
+// application hasn't been told about.
+//
+// Returns true if it was reported, or false if there was nothing to report
+// or the application doesn't have a disconnected handler or open queue.
+bool async_client::report_disconnected()
+{
+    std::unique_ptr<disconnected_event> evt;
+    {
+        guard g(lock_);
+        evt = std::move(pendingDisconnect_);
+    }
+
+    if (!evt)
+        return false;
+
+    bool reported = false;
+
+    if (disconnectedHandler_) {
+        reported = true;
+        disconnectedHandler_(evt->props, evt->reasonCode);
+    }
+
+    if (auto* que = consumer_queue()) {
+        try {
+            que->put(std::move(*evt));
+            reported = true;
+        }
+        catch (const queue_closed&) {
+        }
+    }
+
+    return reported;
+}
+
 void async_client::add_token(token_ptr tok)
 {
     if (tok) {
@@ -469,8 +505,15 @@ void async_client::disable_callbacks()
     // but the setCallback function currently does not accept a nullptr for
     // the "message arrived" parameter. So, for now we send it an empty
     // lambda function.
+    //
+    // The disconnected handler isn't disabled by this, so a DISCONNECT from
+    // the server still needs to be reported when the connection closes.
     int rc = MQTTAsync_setCallbacks(
-        cli_, this, nullptr,
+        cli_, this,
+        [](void* context, char*) {
+            if (context)
+                static_cast<async_client*>(context)->report_disconnected();
+        },
         [](void*, char*, int, MQTTAsync_message*) -> int { return to_int(true); }, nullptr
     );
 
