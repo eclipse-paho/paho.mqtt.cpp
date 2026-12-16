@@ -508,17 +508,19 @@ TEST_CASE("async_client get pending delivery token", "[client]")
 
 TEST_CASE("async_client get pending delivery tokens", "[client]")
 {
-    async_client cli{GOOD_SERVER_URI, CLIENT_ID};
+    // The messages are published before connecting, so that the server can't
+    // acknowledge any of them before the pending tokens are counted.
+    async_client cli{create_options_builder()
+                         .server_uri(GOOD_SERVER_URI)
+                         .client_id(CLIENT_ID)
+                         .mqtt_version(MQTTVERSION_3_1_1)
+                         .send_while_disconnected(true, true)
+                         .finalize()};
     REQUIRE(!cli.is_connected());
 
     REQUIRE(0 == GOOD_QOS_COLL[0]);
     REQUIRE(1 == GOOD_QOS_COLL[1]);
     REQUIRE(2 == GOOD_QOS_COLL[2]);
-
-    token_ptr conn_tok{cli.connect()};
-    REQUIRE(conn_tok);
-    conn_tok->wait();
-    REQUIRE(cli.is_connected());
 
     delivery_token_ptr token_pub;  // { nullptr };
 
@@ -545,6 +547,18 @@ TEST_CASE("async_client get pending delivery tokens", "[client]")
     // why the vector's size does not account for QOS=0 message tokens
     std::vector<delivery_token_ptr> tokens_pending{cli.get_pending_delivery_tokens()};
     REQUIRE(2 == static_cast<int>(tokens_pending.size()));
+
+    // Once connected, they're delivered and no longer pending.
+    token_ptr conn_tok{cli.connect()};
+    REQUIRE(conn_tok);
+    conn_tok->wait();
+    REQUIRE(cli.is_connected());
+
+    for (const auto& tok : tokens_pending) REQUIRE(tok->wait_for(5000));
+
+    for (int i = 0; i < 100 && !cli.get_pending_delivery_tokens().empty(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    REQUIRE(cli.get_pending_delivery_tokens().empty());
 
     token_ptr disconn_tok{cli.disconnect()};
     REQUIRE(disconn_tok);
