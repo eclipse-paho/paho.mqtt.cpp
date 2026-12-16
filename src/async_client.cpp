@@ -480,21 +480,19 @@ void async_client::remove_token(token* tok)
 
 void async_client::set_callback(callback& cb)
 {
-    {
-        guard g(lock_);
-        userCallback_ = &cb;
-    }
-    int rc = MQTTAsync_setConnected(cli_, this, &async_client::on_connected);
+    // Don't hold the client's lock when calling the C library. It has a lock
+    // of its own, which it holds when it calls our callbacks, and those take
+    // the client's lock. So, doing that here could deadlock. (#356)
+    callback* prevCallback = userCallback_.exchange(&cb);
 
-    if (rc == MQTTASYNC_SUCCESS) {
-        MQTTAsync_setCallbacks(
-            cli_, this, &async_client::on_connection_lost, &async_client::on_message_arrived,
-            nullptr /*&async_client::on_delivery_complete*/
-        );
-    }
-    else {
-        guard g(lock_);
-        userCallback_ = nullptr;
+    // The other C callbacks were installed when the client was created.
+    int rc = MQTTAsync_setCallbacks(
+        cli_, this, &async_client::on_connection_lost, &async_client::on_message_arrived,
+        nullptr /*&async_client::on_delivery_complete*/
+    );
+
+    if (rc != MQTTASYNC_SUCCESS) {
+        userCallback_ = prevCallback;
         throw exception(rc);
     }
 }

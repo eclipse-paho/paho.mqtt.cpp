@@ -1353,6 +1353,50 @@ static int connect_error(async_client& cli, const connect_options& opts)
     return MQTTASYNC_SUCCESS;
 }
 
+// Setting the callback while a connection completes on another thread used to
+// deadlock. (#356) Doing it at the wrong moment fails, but that must not
+// remove the callback that was already set.
+
+TEST_CASE("async_client set callback while connecting", "[client]")
+{
+    struct counter : public callback
+    {
+        std::atomic<int> nconnected{0};
+        void connected(const string&) override { ++nconnected; }
+    };
+
+    constexpr int N = 100;
+
+    counter cb;
+    async_client cli{GOOD_SERVER_URI, "test_async_client_set_callback"};
+    cli.set_callback(cb);
+
+    std::atomic<bool> done{false};
+    std::thread thr{[&] {
+        while (!done) {
+            try {
+                cli.set_callback(cb);
+            }
+            catch (const mqtt::exception&) {
+            }
+            std::this_thread::yield();
+        }
+    }};
+
+    int nconnect = 0;
+    for (int i = 0; i < N; ++i) {
+        if (!cli.connect()->wait_for(5000))
+            break;
+        ++nconnect;
+        cli.disconnect()->wait_for(5000);
+    }
+    done = true;
+    thr.join();
+
+    REQUIRE(nconnect == N);
+    REQUIRE(cb.nconnected == N);
+}
+
 TEST_CASE("async_client publish before connected", "[client]")
 {
     using std::chrono::milliseconds;

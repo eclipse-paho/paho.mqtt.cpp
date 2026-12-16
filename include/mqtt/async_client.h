@@ -168,7 +168,7 @@ private:
     /** A user persistence wrapper (if any) */
     std::unique_ptr<MQTTClient_persistence> persist_{};
     /** Callback supplied by the user (if any) */
-    callback* userCallback_{};
+    std::atomic<callback*> userCallback_{nullptr};
     /** Connection handler */
     connection_handler connHandler_;
     /** Connection lost handler */
@@ -336,8 +336,14 @@ public:
     /**
      * Sets a callback listener to use for events that happen
      * asynchronously.
+     *
+     * This should be called before connect(), so that no events are missed.
+     * It fails if a connection is being made at the time, in which case any
+     * previous callback is kept.
+     *
      * @param cb callback receiver which will be invoked for certain
      *  		 asynchronous events
+     * @throw exception if the client is busy connecting or disconnecting.
      */
     void set_callback(callback& cb) override;
     /**
