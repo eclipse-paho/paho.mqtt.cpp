@@ -23,6 +23,8 @@
 #define UNIT_TESTS
 
 #include <atomic>
+#include <chrono>
+#include <future>
 #include <thread>
 
 #include "catch2_version.h"
@@ -31,9 +33,6 @@
 #include "mock_persistence.h"
 #include "mqtt/async_client.h"
 #include "mqtt/iasync_client.h"
-
-#include <atomic>
-#include <future>
 
 using namespace mqtt;
 
@@ -132,7 +131,8 @@ TEST_CASE("async_client user constructor 3 args", "[client]")
 
 TEST_CASE("MQTT CONNECT notifies the action listener once", "[client][issue579]")
 {
-    struct connect_listener : callback, iaction_listener {
+    struct connect_listener : callback, iaction_listener
+    {
         std::atomic<int> successes{0};
         std::atomic<int> failures{0};
         std::atomic<int> connections{0};
@@ -142,7 +142,8 @@ TEST_CASE("MQTT CONNECT notifies the action listener once", "[client][issue579]"
         void on_failure(const token&) override { ++failures; }
         void on_success(const token&) override { ++successes; }
 
-        void connected(const std::string&) override {
+        void connected(const std::string&) override
+        {
             const auto count = ++connections;
             if (count == 1)
                 initial_connection.set_value();
@@ -160,15 +161,16 @@ TEST_CASE("MQTT CONNECT notifies the action listener once", "[client][issue579]"
     auto connected = listener.initial_connection.get_future();
     auto reconnected = listener.reconnection.get_future();
     async_client cli{
-        "tcp://127.0.0.1:1883", "test_connect_issue579", create_options{version}, nullptr
+        GOOD_SERVER_URI, "test_connect_issue579", create_options{version}, nullptr
     };
     if (register_callback)
         cli.set_callback(listener);
 
     const auto timeout = std::chrono::seconds{5};
-    auto opts = version == MQTTVERSION_5
-                    ? connect_options_builder::v5().clean_start(true).finalize()
-                    : connect_options_builder().mqtt_version(version).clean_session(true).finalize();
+    auto opts =
+        version == MQTTVERSION_5
+            ? connect_options_builder::v5().clean_start(true).finalize()
+            : connect_options_builder().mqtt_version(version).clean_session(true).finalize();
     auto tok = cli.connect(opts, nullptr, listener);
     REQUIRE(tok->wait_for(timeout));
     if (register_callback)
