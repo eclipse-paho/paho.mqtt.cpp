@@ -21,6 +21,7 @@
 
 #define UNIT_TESTS
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <thread>
@@ -203,6 +204,77 @@ TEST_CASE("thread_queue reopen", "[thread_queue]")
 
     int n;
     REQUIRE(!que.try_get(&n));
+}
+
+// A thread waiting on the queue must see that it was closed, even if it's
+// reopened before the thread gets to run again.
+
+TEST_CASE("thread_queue close and reopen while waiting", "[thread_queue]")
+{
+    SECTION("get")
+    {
+        thread_queue<int> que;
+        for (int i = 0; i < 20; ++i) {
+            std::atomic<bool> started{false};
+            auto fut = std::async(std::launch::async, [&] {
+                started = true;
+                que.get();
+            });
+
+            while (!started) std::this_thread::yield();
+            std::this_thread::sleep_for(1ms);
+
+            que.close();
+            que.reopen();
+
+            REQUIRE(fut.wait_for(2s) == std::future_status::ready);
+            REQUIRE_THROWS_AS(fut.get(), queue_closed);
+        }
+    }
+
+    SECTION("put")
+    {
+        thread_queue<int> que{1};
+        que.put(0);
+
+        for (int i = 0; i < 20; ++i) {
+            std::atomic<bool> started{false};
+            auto fut = std::async(std::launch::async, [&] {
+                started = true;
+                que.put(1);
+            });
+
+            while (!started) std::this_thread::yield();
+            std::this_thread::sleep_for(1ms);
+
+            que.close();
+            que.reopen();
+
+            REQUIRE(fut.wait_for(2s) == std::future_status::ready);
+            REQUIRE_THROWS_AS(fut.get(), queue_closed);
+            REQUIRE(que.size() == 1);
+        }
+    }
+
+    SECTION("try_get_for")
+    {
+        thread_queue<int> que;
+        std::atomic<bool> started{false};
+        auto fut = std::async(std::launch::async, [&] {
+            started = true;
+            int n;
+            return que.try_get_for(&n, 10s);
+        });
+
+        while (!started) std::this_thread::yield();
+        std::this_thread::sleep_for(1ms);
+
+        que.close();
+        que.reopen();
+
+        REQUIRE(fut.wait_for(2s) == std::future_status::ready);
+        REQUIRE(!fut.get());
+    }
 }
 
 TEST_CASE("thread_queue close_signals", "[thread_queue]")

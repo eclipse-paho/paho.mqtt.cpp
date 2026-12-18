@@ -106,6 +106,11 @@ private:
     size_type cap_{MAX_CAPACITY};
     /** Whether the queue is closed */
     bool closed_{false};
+    /**
+     * The number of times the queue was closed. A thread that was waiting
+     * uses it to tell if the queue was closed and reopened while it waited.
+     */
+    size_t ncloses_{0};
 
     /** The actual STL container to hold data */
     std::queue<T, Container> que_;
@@ -117,6 +122,12 @@ private:
 
     /** Checks if the queue is done (unsafe) */
     bool is_done() const { return closed_ && que_.empty(); }
+    /**
+     * Determines if the queue was closed and then reopened since a thread
+     * started waiting, which should count as closed for that thread.
+     * @param n The number of closes when the thread started waiting.
+     */
+    bool reopened(size_t n) const { return ncloses_ != n && !closed_; }
 
 public:
     /**
@@ -177,6 +188,7 @@ public:
     void close() {
         guard g{lock_};
         closed_ = true;
+        ++ncloses_;
         notFullCond_.notify_all();
         notEmptyCond_.notify_all();
     }
@@ -227,8 +239,11 @@ public:
      */
     void put(value_type val) {
         unique_guard g{lock_};
-        notFullCond_.wait(g, [this] { return que_.size() < cap_ || closed_; });
-        if (closed_)
+        const auto n = ncloses_;
+        notFullCond_.wait(g, [this, n] {
+            return que_.size() < cap_ || closed_ || ncloses_ != n;
+        });
+        if (closed_ || reopened(n))
             throw queue_closed{};
 
         que_.emplace(std::move(val));
@@ -261,10 +276,11 @@ public:
     template <typename Rep, class Period>
     bool try_put_for(value_type val, const std::chrono::duration<Rep, Period>& relTime) {
         unique_guard g{lock_};
-        bool to = !notFullCond_.wait_for(g, relTime, [this] {
-            return que_.size() < cap_ || closed_;
+        const auto n = ncloses_;
+        bool to = !notFullCond_.wait_for(g, relTime, [this, n] {
+            return que_.size() < cap_ || closed_ || ncloses_ != n;
         });
-        if (to || closed_)
+        if (to || closed_ || reopened(n))
             return false;
 
         que_.emplace(std::move(val));
@@ -286,11 +302,12 @@ public:
         value_type val, const std::chrono::time_point<Clock, Duration>& absTime
     ) {
         unique_guard g{lock_};
-        bool to = !notFullCond_.wait_until(g, absTime, [this] {
-            return que_.size() < cap_ || closed_;
+        const auto n = ncloses_;
+        bool to = !notFullCond_.wait_until(g, absTime, [this, n] {
+            return que_.size() < cap_ || closed_ || ncloses_ != n;
         });
 
-        if (to || closed_)
+        if (to || closed_ || reopened(n))
             return false;
 
         que_.emplace(std::move(val));
@@ -308,8 +325,11 @@ public:
             return false;
 
         unique_guard g{lock_};
-        notEmptyCond_.wait(g, [this] { return !que_.empty() || closed_; });
-        if (que_.empty())  // We must be done
+        const auto n = ncloses_;
+        notEmptyCond_.wait(g, [this, n] {
+            return !que_.empty() || closed_ || ncloses_ != n;
+        });
+        if (que_.empty() || reopened(n))  // We must be done
             return false;
 
         *val = std::move(que_.front());
@@ -325,8 +345,11 @@ public:
      */
     value_type get() {
         unique_guard g{lock_};
-        notEmptyCond_.wait(g, [this] { return !que_.empty() || closed_; });
-        if (que_.empty())  // We must be done
+        const auto n = ncloses_;
+        notEmptyCond_.wait(g, [this, n] {
+            return !que_.empty() || closed_ || ncloses_ != n;
+        });
+        if (que_.empty() || reopened(n))  // We must be done
             throw queue_closed{};
 
         value_type val = std::move(que_.front());
@@ -371,9 +394,12 @@ public:
             return false;
 
         unique_guard g{lock_};
-        notEmptyCond_.wait_for(g, relTime, [this] { return !que_.empty() || closed_; });
+        const auto n = ncloses_;
+        notEmptyCond_.wait_for(g, relTime, [this, n] {
+            return !que_.empty() || closed_ || ncloses_ != n;
+        });
 
-        if (que_.empty())
+        if (que_.empty() || reopened(n))
             return false;
 
         *val = std::move(que_.front());
@@ -399,8 +425,11 @@ public:
             return false;
 
         unique_guard g{lock_};
-        notEmptyCond_.wait_until(g, absTime, [this] { return !que_.empty() || closed_; });
-        if (que_.empty())
+        const auto n = ncloses_;
+        notEmptyCond_.wait_until(g, absTime, [this, n] {
+            return !que_.empty() || closed_ || ncloses_ != n;
+        });
+        if (que_.empty() || reopened(n))
             return false;
 
         *val = std::move(que_.front());

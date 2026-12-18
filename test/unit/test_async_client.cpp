@@ -28,6 +28,7 @@
 #include <thread>
 
 #include "catch2_version.h"
+#include "fake_server.h"
 #include "mock_action_listener.h"
 #include "mock_callback.h"
 #include "mock_persistence.h"
@@ -1406,6 +1407,144 @@ static int connect_error(async_client& cli, const connect_options& opts)
     return MQTTASYNC_SUCCESS;
 }
 
+// reconnect() lets the update connection handler change the user name and
+// password, as the C library does before an automatic reconnect.
+
+TEST_CASE("async_client reconnect calls update connection handler", "[client]")
+{
+    async_client cli{GOOD_SERVER_URI, "test_async_client_reconnect_update"};
+
+    auto opts = connect_options_builder().user_name("user1").password("pass1").finalize();
+
+    int ncalls = 0;
+    string prevName, prevPasswd;
+
+    SECTION("with new credentials")
+    {
+        cli.set_update_connection_handler([&](connect_data& data) {
+            ++ncalls;
+            prevName = data.get_user_name();
+            prevPasswd = data.get_password().to_string();
+            data.set_user_name("user2");
+            data.set_password("pass2");
+            return true;
+        });
+
+        REQUIRE(cli.connect(opts)->wait_for(TIMEOUT));
+        REQUIRE(ncalls == 0);
+        REQUIRE(cli.disconnect()->wait_for(TIMEOUT));
+
+        REQUIRE(cli.reconnect()->wait_for(TIMEOUT));
+        REQUIRE(cli.is_connected());
+        REQUIRE(ncalls == 1);
+        REQUIRE(prevName == "user1");
+        REQUIRE(prevPasswd == "pass1");
+
+        auto newOpts = cli.get_connect_options();
+        REQUIRE(newOpts.get_user_name() == "user2");
+        REQUIRE(newOpts.get_password().to_string() == "pass2");
+    }
+
+    SECTION("keeping the credentials")
+    {
+        cli.set_update_connection_handler([&](connect_data&) {
+            ++ncalls;
+            return false;
+        });
+
+        REQUIRE(cli.connect(opts)->wait_for(TIMEOUT));
+        REQUIRE(cli.disconnect()->wait_for(TIMEOUT));
+
+        REQUIRE(cli.reconnect()->wait_for(TIMEOUT));
+        REQUIRE(ncalls == 1);
+        REQUIRE(cli.get_connect_options().get_user_name() == "user1");
+    }
+
+    cli.disconnect()->wait_for(TIMEOUT);
+}
+
+// With the version from the create options, a v5 session that isn't
+// started clean gets a session expiry interval, unless the application
+// already set one. Two would be a protocol error.
+
+TEST_CASE("async_client connect keeps session expiry interval", "[client]")
+{
+    async_client cli{create_options_builder()
+                         .server_uri(GOOD_SERVER_URI)
+                         .client_id("test_async_client_session_expiry")
+                         .mqtt_version(MQTTVERSION_5)
+                         .finalize()};
+
+    connect_options opts;
+    opts.set_clean_session(false);
+    opts.get_properties().add({property::SESSION_EXPIRY_INTERVAL, 60});
+
+    REQUIRE(cli.connect(opts)->wait_for(TIMEOUT));
+    REQUIRE(cli.mqtt_version() == MQTTVERSION_5);
+
+    const auto connOpts = cli.get_connect_options();
+    const auto& props = connOpts.get_properties();
+    REQUIRE(props.count(property::SESSION_EXPIRY_INTERVAL) == 1);
+    REQUIRE(get<uint32_t>(props, property::SESSION_EXPIRY_INTERVAL) == 60);
+
+    cli.disconnect()->wait_for(TIMEOUT);
+}
+
+#if defined(MQTT_TEST_HAVE_FAKE_SERVER)
+
+// The handlers can be set while connecting. The C library rejects some of
+// those requests then, but that must leave the previous handler in place.
+
+TEST_CASE("async_client set handlers while connecting", "[client]")
+{
+    test::fake_server srv;
+    async_client cli{srv.uri(), "test_async_client_handlers_connecting"};
+
+    std::atomic<int> nconn1{0}, nconn2{0}, nlost1{0}, nlost2{0};
+    cli.set_connection_lost_handler([&](const string&) { ++nlost1; });
+
+    auto tok = cli.connect(
+        connect_options_builder().connect_timeout(std::chrono::seconds(5)).finalize()
+    );
+    REQUIRE(srv.accept());
+
+    // The connected handler can always be set
+    cli.set_connected_handler([&](const string&) { ++nconn1; });
+    REQUIRE_NOTHROW(cli.set_connected_handler([&](const string&) { ++nconn2; }));
+
+    // This one is rejected, and the previous one kept
+    bool rejected = false;
+    try {
+        cli.set_connection_lost_handler([&](const string&) { ++nlost2; });
+    }
+    catch (const mqtt::exception&) {
+        rejected = true;
+    }
+
+    REQUIRE(srv.send_connack());
+    REQUIRE(tok->wait_for(TIMEOUT));
+    for (int i = 0; i < 100 && nconn2 == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+    REQUIRE(nconn1 == 0);
+    REQUIRE(nconn2 == 1);
+
+    srv.close_client();
+    for (int i = 0; i < 100 && nlost1 + nlost2 == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+
+    if (rejected) {
+        REQUIRE(nlost1 == 1);
+        REQUIRE(nlost2 == 0);
+    }
+    else {
+        REQUIRE(nlost1 == 0);
+        REQUIRE(nlost2 == 1);
+    }
+}
+
+#endif
+
 // Setting the callback while a connection completes on another thread used to
 // deadlock. (#356) Doing it at the wrong moment fails, but that must not
 // remove the callback that was already set.
@@ -1896,9 +2035,10 @@ TEST_CASE("async_client consumer restart", "[client]")
             while (!started) std::this_thread::yield();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
+            // The consumer must see the shutdown, even though the queue
+            // is open again by the time it wakes up.
             cli.stop_consuming();
             cli.start_consuming();
-            cli.stop_consuming();
 
             thr.join();
             REQUIRE(evt.is_shutdown());

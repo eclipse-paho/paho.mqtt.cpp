@@ -24,6 +24,7 @@
 #ifndef __mqtt_client_h
 #define __mqtt_client_h
 
+#include <atomic>
 #include <future>
 
 #include "mqtt/async_client.h"
@@ -48,7 +49,7 @@ class client : private callback
     /** The longest time to wait for an operation to complete.  */
     std::chrono::milliseconds timeout_;
     /** Callback supplied by the user (if any) */
-    callback* userCallback_;
+    std::atomic<callback*> userCallback_;
 
     /**
      * Creates a shared pointer to an existing non-heap object.
@@ -69,18 +70,20 @@ class client : private callback
     // Most are launched in a separate thread, for convenience, except
     // message_arrived, for performance.
     void connected(const string& cause) override {
-        std::async(std::launch::async, &callback::connected, userCallback_, cause).wait();
+        if (callback* cb = userCallback_)
+            std::async(std::launch::async, &callback::connected, cb, cause).wait();
     }
     void connection_lost(const string& cause) override {
-        std::async(std::launch::async, &callback::connection_lost, userCallback_, cause)
-            .wait();
+        if (callback* cb = userCallback_)
+            std::async(std::launch::async, &callback::connection_lost, cb, cause).wait();
     }
     void message_arrived(const_message_ptr msg) override {
-        userCallback_->message_arrived(msg);
+        if (callback* cb = userCallback_)
+            cb->message_arrived(msg);
     }
     void delivery_complete(delivery_token_ptr tok) override {
-        std::async(std::launch::async, &callback::delivery_complete, userCallback_, tok)
-            .wait();
+        if (callback* cb = userCallback_)
+            std::async(std::launch::async, &callback::delivery_complete, cb, tok).wait();
     }
 
     /** Non-copyable */
@@ -300,6 +303,8 @@ public:
      * delivered to the callback.
      *
      * @param cb The callback functions
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous callback is kept.
      */
     virtual void set_callback(callback& cb);
     /**

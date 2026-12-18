@@ -378,7 +378,8 @@ void connect_options::apply_client_version(int ver)
         // A v3 persistent session is the same as a v5 session that isn't
         // started clean, and doesn't expire.
         opts_.cleanstart = to_int(clean);
-        if (!clean)
+        // Unless the application already set an expiry interval.
+        if (!clean && !props_.contains(property::SESSION_EXPIRY_INTERVAL))
             props_.add({property::SESSION_EXPIRY_INTERVAL, uint32_t(0xFFFFFFFF)});
         update_c_struct();
     }

@@ -360,11 +360,12 @@ public:
     void disable_callbacks() override;
     /**
      * Callback for when a connection is made.
+     * This can be set at any time, including while connecting.
      * @param cb Callback functor for when the connection is made.
      */
     void set_connected_handler(connection_handler cb) /*override*/;
     /**
-     * Callback for when a connection is lost.
+     * Callback for when a connection is lost unexpectedly.
      *
      * When an MQTT v5 server closes the connection by sending a DISCONNECT
      * packet, this is only called if the application isn't told about it
@@ -372,7 +373,16 @@ public:
      * as a `disconnected_event` in the consumer queue, if consuming was
      * started.
      *
+     * When the client was given more than one server URI, a reconnect
+     * started from the handler is reported to the token's listener as a failure
+     * first, and then as a success when it connects. The C library tries
+     * the next server itself after calling this, and it rejects that
+     * attempt as a duplicate of the application's, which fails the
+     * application's token. Use automatic reconnect instead in that case.
+     *
      * @param cb Callback functor for when the connection is lost.
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous handler is kept.
      */
     void set_connection_lost_handler(connection_handler cb) /*override*/;
     /**
@@ -387,7 +397,16 @@ public:
      * reason code. As with any callback, though, it must not wait on the
      * returned token or let an exception escape.
      *
+     * When the client was given more than one server URI, a reconnect
+     * started from the handler is reported to the token's listener as a failure
+     * first, and then as a success when it connects. The C library tries
+     * the next server itself after calling this, and it rejects that
+     * attempt as a duplicate of the application's, which fails the
+     * application's token. Use automatic reconnect instead in that case.
+     *
      * @param cb Callback for when the disconnect packet is received.
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous handler is kept.
      */
     void set_disconnected_handler(disconnected_handler cb) /*override*/;
     /**
@@ -396,12 +415,22 @@ public:
      * be installed individually using this method, or installled as a
      * listener object.
      * @param cb The callback functor to register with the library.
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous handler is kept.
      */
     void set_message_callback(message_handler cb) /*override*/;
     /**
      * Sets a callback to allow the application to update the connection
-     * data on automatic reconnects.
+     * data on automatic reconnects, and before each reconnect().
+     *
+     * It's given the user name and password used for the previous
+     * connection. If it changes them and returns @em true, they are used
+     * for this one. After reconnect(), the new ones are also returned by
+     * get_connect_options().
+     *
      * @param cb The callback functor to register with the library.
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous handler is kept.
      */
     void set_update_connection_handler(update_connection_handler cb);
     /**
@@ -478,6 +507,17 @@ public:
      * token for it, with the same listener and user context as the
      * previous connect token. The token completes when the connection
      * succeeds or fails.
+     *
+     * If an update connection handler is set, it's called first, and can
+     * change the user name and password.
+     *
+     * When the client was given more than one server URI, a reconnect
+     * started from a connection lost or disconnected handler is reported to
+     * the token's listener as a failure first, and then as a success when
+     * it connects. The C library tries the next server itself after calling
+     * this, and it rejects that attempt as a duplicate of the
+     * application's, which fails the application's token. Use automatic
+     * reconnect instead in that case.
      *
      * @return token used to track the progress of the reconnect.
      * @throw exception if the client is already connected, or connect()

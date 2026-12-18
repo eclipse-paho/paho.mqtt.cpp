@@ -69,8 +69,10 @@ client::client(const create_options& opts)
 
 void client::set_callback(callback& cb)
 {
-    userCallback_ = &cb;
+    // Only replace the callback once the async client accepts it, so that a
+    // rejected one is never called.
     cli_.set_callback(*this);
+    userCallback_ = &cb;
 }
 
 connect_response client::connect()

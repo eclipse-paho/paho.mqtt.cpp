@@ -27,6 +27,7 @@
 #define UNIT_TESTS
 
 #include "catch2_version.h"
+#include "fake_server.h"
 #include "mock_action_listener.h"
 #include "mock_callback.h"
 #include "mock_persistence.h"
@@ -579,3 +580,40 @@ TEST_CASE("client reconnect failure", "[client]")
         REQUIRE(ex.get_return_code() != MQTTASYNC_SUCCESS);
     }
 }
+
+#if defined(MQTT_TEST_HAVE_FAKE_SERVER)
+
+// The C library rejects a new callback while connecting. That must leave
+// the previous callback in place, so the rejected one is never called.
+
+TEST_CASE("client set callback while connecting", "[client]")
+{
+    struct counter : public callback
+    {
+        std::atomic<int> nconnected{0};
+        void connected(const std::string&) override { ++nconnected; }
+    };
+
+    test::fake_server srv;
+    mqtt::client cli{srv.uri(), "client_test_callback_connecting"};
+
+    counter cb1, cb2;
+    cli.set_callback(cb1);
+
+    auto fut = std::async(std::launch::async, [&] {
+        cli.connect(connect_options_builder().connect_timeout(5s).finalize());
+    });
+    REQUIRE(srv.accept());
+
+    REQUIRE_THROWS_AS(cli.set_callback(cb2), mqtt::exception);
+
+    REQUIRE(srv.send_connack());
+    REQUIRE_NOTHROW(fut.get());
+
+    for (int i = 0; i < 100 && cb1.nconnected == 0; ++i) std::this_thread::sleep_for(10ms);
+
+    REQUIRE(cb1.nconnected == 1);
+    REQUIRE(cb2.nconnected == 0);
+}
+
+#endif
