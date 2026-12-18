@@ -47,6 +47,10 @@ The v1.7.x releases are mostly about reliability, with a large number of bug fix
     - `reconnect()` can be called from the disconnected handler, which now runs after the connection is closed.
     - The connect listener is no longer called twice for each connection.
     - `connection_lost()` is now called when an MQTT v5 server sends a DISCONNECT, if the application uses neither a disconnected handler nor the consumer queue.
+    - The update connection handler is now also called before `reconnect()`, so it can supply new credentials.
+- Thread safety:
+    - Fixed data races in the token getters, and between the application setting handlers or reconnecting and the library's callbacks.
+    - A callback or handler that the library rejects, because a connection is in progress, no longer replaces the previous one.
 - Consumers and events:
     - Fixed the detection of shutdown and disconnect events.
     - Consuming events without first starting the consumer now throws an exception instead of crashing.
@@ -62,6 +66,8 @@ Some of these fixes change behavior that existing applications might rely on:
 - The sync `client::connect()` no longer starts the consumer queue if a callback is set. An application that uses both must call `start_consuming()` itself.
 - The listener passed to `connect()` is no longer called on each automatic reconnect. Use `callback::connected()` or `set_connected_handler()` instead.
 - `reconnect()` returns a new token, and throws if the client is already connected.
+- `connect()` throws if the client is already connected, or if another connect is in progress.
+- The update connection handler is also called by `reconnect()`.
 - If the MQTT version is set in the `create_options`, it's also used to connect when the `connect_options` don't have a version. Before, that connected with v3.1.1.
 - To publish before calling `connect()`, the MQTT version must be set in the `create_options`. The client can then only connect with that version.
 
