@@ -274,9 +274,11 @@ void token::set_action_callback(iaction_listener& listener)
     listener_ = &listener;
 
     if (complete_) {
+        // Read the result before unlocking, in case reset() runs meanwhile
+        bool ok = (rc_ == MQTTASYNC_SUCCESS);
         g.unlock();
 
-        if (rc_ == MQTTASYNC_SUCCESS)
+        if (ok)
             listener.on_success(*this);
         else
             listener.on_failure(*this);

@@ -356,6 +356,7 @@ public:
      */
     virtual int get_message_id() const {
         static_assert(sizeof(msgId_) <= sizeof(int), "MQTTAsync_token must fit into int");
+        guard g(lock_);
         return int(msgId_);
     }
     /**
@@ -377,7 +378,10 @@ public:
      * Returns whether or not the action has finished.
      * @return @em true if the transaction has completed, @em false if not.
      */
-    virtual bool is_complete() const { return complete_; }
+    virtual bool is_complete() const {
+        guard g(lock_);
+        return complete_;
+    }
     /**
      * Determines if the reference is valid.
      * If the reference is invalid then it is not safe to call @em any
@@ -395,7 +399,10 @@ public:
      * is_complete() returns @em true).
      * @return The return code from the action.
      */
-    virtual int get_return_code() const { return rc_; }
+    virtual int get_return_code() const {
+        guard g(lock_);
+        return rc_;
+    }
     /**
      * Register a listener to be notified when an action completes.
      * @param listener The callback to be notified when actions complete.
@@ -420,12 +427,18 @@ public:
      * Gets the reason code for the operation.
      * @return The reason code for the operation.
      */
-    ReasonCode get_reason_code() const { return reasonCode_; }
+    ReasonCode get_reason_code() const {
+        guard g(lock_);
+        return reasonCode_;
+    }
     /**
      * Get the error message from the C library
      * @return Error message for the operation
      */
-    string get_error_message() const { return errMsg_; }
+    string get_error_message() const {
+        guard g(lock_);
+        return errMsg_;
+    }
     /**
      * Blocks the current thread until the action this token is associated
      * with has completed.
