@@ -32,8 +32,6 @@
 #include "mqtt/token.h"
 #include "mqtt/topic.h"
 
-#define UNUSED(x) (void)(x)
-
 namespace mqtt {
 
 /////////////////////////////////////////////////////////////////////////////
@@ -137,25 +135,48 @@ void async_client::prepare_connect(connect_options& opts) const
         opts.opts_.cleansession = 0;
 }
 
-void async_client::start_connect()
+token_ptr async_client::start_connect(connect_options opts, token_ptr tok)
 {
+    // The C library silently ignores a connect request while connected,
+    // so the token would never complete.
+    if (is_connected())
+        throw exception(MQTTASYNC_FAILURE, "Already connected");
+
+    // TODO: We should update the MQTT version from the response
+    //  	(when the server confirms the requested version)
+    prepare_connect(opts);
+
+    opts.set_token(tok);
+    add_token(tok);
+
     // These need to be set before the connection can complete, since the
     // application could publish from a callback.
     const int prevVersion = mqttVersion_;
     const bool prevRequested = connectRequested_;
+    auto prevTok = connTok_;
 
-    mqttVersion_ = connOpts_.opts_.MQTTVersion;
+    mqttVersion_ = opts.opts_.MQTTVersion;
     connectRequested_ = true;
+    connTok_ = tok;
 
-    int rc = MQTTAsync_connect(cli_, &connOpts_.opts_);
+    // The previous options aren't replaced until the C library accepts the
+    // request. If another connect is in progress, it rejects this one, and
+    // the one in progress may still be using them.
+    int rc = MQTTAsync_connect(cli_, &opts.opts_);
 
     if (rc != MQTTASYNC_SUCCESS) {
         mqttVersion_ = prevVersion;
         connectRequested_ = prevRequested;
-        remove_token(connTok_);
-        connTok_.reset();
+        connTok_ = prevTok;
+        remove_token(tok);
         throw exception(rc);
     }
+
+    // The C library copies the options, except for the HTTP headers, which
+    // it keeps a pointer to. A move keeps them in place. (#395)
+    // TODO: Lock!
+    connOpts_ = std::move(opts);
+    return tok;
 }
 
 void async_client::check_publish_version() const
@@ -562,45 +583,14 @@ token_ptr async_client::connect() { return connect(connect_options{}); }
 
 token_ptr async_client::connect(connect_options opts)
 {
-    // TODO: We should update the MQTT version from the response
-    //  	(when the server confirms the requested version)
-    prepare_connect(opts);
-
-    // TODO: If connTok_ is non-null, there could be a pending connect
-    // which might complete after creating/assigning a new one. If that
-    // happened, the callback would have the context address of the previous
-    // token which was destroyed. So for now, keep the old one alive within
-    // this function, and check the behavior of the C library...
-    auto tmpTok = connTok_;
-    connTok_ = token::create(token::Type::CONNECT, *this);
-    add_token(connTok_);
-
-    opts.set_token(connTok_);
-
-    // TODO: Lock!
-    connOpts_ = std::move(opts);
-    start_connect();
-
-    UNUSED(tmpTok);
-    return connTok_;
+    return start_connect(std::move(opts), token::create(token::Type::CONNECT, *this));
 }
 
 token_ptr async_client::connect(connect_options opts, void* userContext, iaction_listener& cb)
 {
-    prepare_connect(opts);
-
-    // Keep the old connTok_ alive (see above)
-    auto tmpTok = connTok_;
-    connTok_ = token::create(token::Type::CONNECT, *this, userContext, cb);
-    add_token(connTok_);
-
-    opts.set_token(connTok_);
-
-    connOpts_ = std::move(opts);
-    start_connect();
-
-    UNUSED(tmpTok);
-    return connTok_;
+    return start_connect(
+        std::move(opts), token::create(token::Type::CONNECT, *this, userContext, cb)
+    );
 }
 
 // --------------------------------------------------------------------------
@@ -608,7 +598,7 @@ token_ptr async_client::connect(connect_options opts, void* userContext, iaction
 
 token_ptr async_client::reconnect()
 {
-    // Keep the previous token alive (see connect())
+    // Keep the previous token, to restore it if the C library rejects this
     auto prevTok = connTok_;
 
     if (!prevTok)

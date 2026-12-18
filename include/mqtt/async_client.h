@@ -252,10 +252,16 @@ private:
      */
     void prepare_connect(connect_options& opts) const;
     /**
-     * Starts a connection using the cached options.
-     * @throw exception if the C library rejects the request
+     * Starts a connection with the options and token.
+     * If the C library accepts the request, the options and token are kept
+     * for reconnect(). Otherwise the client is left as it was.
+     * @param opts The options for the connection.
+     * @param tok The token to complete when the connect succeeds or fails.
+     * @return The token.
+     * @throw exception if the client is already connected, or if the C
+     *  	  library rejects the request.
      */
-    void start_connect();
+    token_ptr start_connect(connect_options opts, token_ptr tok);
     /**
      * Checks that the MQTT version is known, so that a message can be queued.
      * @throw exception if publishing before connect() without a version.
@@ -404,7 +410,9 @@ public:
      * there, or v3.x otherwise.
      * @return token used to track and wait for the connect to complete. The
      *  	   token will be passed to any callback that has been set.
-     * @throw exception for non security related problems
+     * @throw exception for non security related problems, including if
+     *  	  the client is already connected, or another connect is in
+     *  	  progress.
      * @throw security_exception for security related problems
      */
     token_ptr connect() override;
@@ -422,7 +430,9 @@ public:
      *  			  defaults.
      * @return token used to track and wait for the connect to complete. The
      *  	   token will be passed to any callback that has been set.
-     * @throw exception for non security related problems
+     * @throw exception for non security related problems, including if
+     *  	  the client is already connected, or another connect is in
+     *  	  progress.
      * @throw security_exception for security related problems
      */
     token_ptr connect(connect_options options) override;
@@ -436,7 +446,9 @@ public:
      *  			   completes.
      * @return token used to track and wait for the connect to complete. The
      *  	   token will be passed to any callback that has been set.
-     * @throw exception for non security related problems
+     * @throw exception for non security related problems, including if
+     *  	  the client is already connected, or another connect is in
+     *  	  progress.
      * @throw security_exception for security related problems
      */
     token_ptr connect(
@@ -450,7 +462,9 @@ public:
      *  			   completes.
      * @return token used to track and wait for the connect to complete. The
      *  	   token will be passed to any callback that has been set.
-     * @throw exception for non security related problems
+     * @throw exception for non security related problems, including if
+     *  	  the client is already connected, or another connect is in
+     *  	  progress.
      * @throw security_exception for security related problems
      */
     token_ptr connect(void* userContext, iaction_listener& cb) override {

@@ -302,6 +302,59 @@ TEST_CASE("async_client connect 3 args failure", "[client]")
     // REQUIRE(listener.failed());
 }
 
+// The C library ignores a connect while connected, so the token would
+// never complete. The client should throw instead.
+TEST_CASE("async_client connect while connected", "[client]")
+{
+    async_client cli{GOOD_SERVER_URI, CLIENT_ID};
+    REQUIRE(cli.connect()->wait_for(TIMEOUT));
+    REQUIRE(cli.is_connected());
+
+    REQUIRE_THROWS_AS(cli.connect(), mqtt::exception);
+
+    mock_action_listener listener;
+    REQUIRE_THROWS_AS(cli.connect(connect_options{}, &CONTEXT, listener), mqtt::exception);
+
+    REQUIRE(cli.is_connected());
+    cli.disconnect()->wait();
+}
+
+// A connect made while another is in progress is rejected by the C library.
+// That must leave the client as it was, so that the first connect completes
+// and the client can reconnect later with its options and listener.
+TEST_CASE("async_client connect while connecting", "[client]")
+{
+    async_client cli{GOOD_SERVER_URI, CLIENT_ID};
+
+    mock_action_listener listener;
+    auto tok = cli.connect(connect_options{}, &CONTEXT, listener);
+
+    // Usually rejected as a connect in progress, but the first one could
+    // already have finished.
+    try {
+        cli.connect();
+        FAIL("The second connect() should throw");
+    }
+    catch (const mqtt::exception& exc) {
+        if (!cli.is_connected())
+            REQUIRE(exc.get_return_code() == MQTTASYNC_COMMAND_IGNORED);
+    }
+
+    REQUIRE(tok->wait_for(TIMEOUT));
+    REQUIRE(cli.is_connected());
+    REQUIRE(listener.succeeded());
+
+    cli.disconnect()->wait();
+    REQUIRE(!cli.is_connected());
+
+    auto reconnTok = cli.reconnect();
+    REQUIRE(reconnTok->wait_for(TIMEOUT));
+    REQUIRE(cli.is_connected());
+    REQUIRE(CONTEXT == *static_cast<int*>(reconnTok->get_user_context()));
+
+    cli.disconnect()->wait();
+}
+
 // An improperly initialized SSL connect request should fail gracefully
 TEST_CASE("async_client connect uninitialized ssl", "[client]")
 {

@@ -13,6 +13,7 @@ Behavior changes to be aware of when upgrading (details are in the list below):
 - The synchronous `client::connect()` no longer starts the consumer queue if a callback is set. An application that uses both must call `start_consuming()` itself.
 - The listener passed to `connect()` is no longer called again on each automatic reconnect. Use `callback::connected()` or `set_connected_handler()`.
 - `reconnect()` returns a new token, and throws if the client is already connected.
+- `connect()` throws if the client is already connected, or if another connect is in progress.
 - Invalid topics and topic filters, and fields too long for the protocol, now throw an `mqtt::exception`.
 - Paho C v1.3.17 or later is now required.
 - `connection_lost()` is now called when an MQTT v5 server sends a DISCONNECT, but only if the application uses neither a disconnected handler nor the consumer queue. Those still get a 'disconnected' notification, and no 'connection lost', as before.
@@ -54,6 +55,8 @@ All changes:
     - `reconnect()` now returns a new token, which keeps the listener and user context of the previous connect token. Its `get_connect_response()` returns the response from the new connection, rather than the previous one.
     - `reconnect()` works after a manual `disconnect()`, including when automatic reconnect is enabled.
     - `reconnect()` now throws if the client is already connected. Before, it returned a token that never completed.
+- `connect()` now throws if the client is already connected. Before, it returned a token that never completed, since the C library ignores the request.
+- Fixed a `connect()` made while another connect was in progress. The C library rejects it, and `connect()` threw, but the client had already replaced its connect token and options. The first connect still completed, but a later `reconnect()` threw "Can't reconnect before a successful connect", and the options with the WebSocket HTTP headers that the first connect was still using were freed. The client is now left as it was.
 - The disconnected handler is now called after the connection is closed, rather than just before. The client no longer reports that it's still connected, and `reconnect()` can be called from the handler, such as to decide based on the reason code.
 - [#356](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/356) Calling `set_callback()` while a connection is being made no longer removes the previous callback when it fails. The deadlock in that issue was fixed in v1.5.0, and now has a unit test.
 - [#579](https://github.com/eclipse-paho/paho.mqtt.cpp/issues/579), [PR #582](https://github.com/eclipse-paho/paho.mqtt.cpp/pull/582) Fixed the connect listener being called twice for each successful connect. The C library completes the connect token, and the client's "connected" callback completed it again whenever a callback, connected handler or consumer was set. The token is now only completed there if it isn't already. As a result, the listener of the original `connect()` is no longer called again on each automatic reconnect; use `callback::connected()` or `set_connected_handler()` to be notified of those.
