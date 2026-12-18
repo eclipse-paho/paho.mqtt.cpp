@@ -289,15 +289,24 @@ public:
             std::forward_list<string> fields_;
             /** Whether this is the first/root node */
             bool first_;
+            /** Whether this is a multi-level ('#') wildcard node. */
+            bool multi_{false};
 
             search_node(node* nd, const std::forward_list<string>& sy, bool first = false)
                 : node_{nd}, fields_{sy}, first_{first} {}
             search_node(node* nd, std::forward_list<string>&& sy, bool first = false)
                 : node_{nd}, fields_{std::move(sy)}, first_{first} {}
+
+            /** Creates a search node for a multi-level ('#') wildcard. */
+            static search_node multi(node* nd) {
+                search_node snode{nd, std::forward_list<string>{}};
+                snode.multi_ = true;
+                return snode;
+            }
         };
 
         /** The last-found value */
-        value_type* pval_;
+        value_type* pval_{nullptr};
         /** The nodes still to be checked, used as a stack */
         std::vector<search_node> nodes_;
 
@@ -311,67 +320,70 @@ public:
         void next() {
             pval_ = nullptr;
 
-            // If there are no nodes left to search, we're done.
-            if (nodes_.empty())
-                return;
+            // Keep searching until we find a node with a value, or run out
+            // of nodes to search. Nodes can be left without a value by
+            // remove(), so they must be skipped rather than ending the search.
+            while (!nodes_.empty()) {
+                // Get the next node to search.
+                auto snode = std::move(nodes_.back());
+                nodes_.pop_back();
 
-            // Get the next node to search.
-            auto snode = std::move(nodes_.back());
-            nodes_.pop_back();
-
-            const auto map_end = snode.node_->children.end();
-            typename node_map::iterator child;
-
-            // If we're at the end of the topic fields, we either have a value,
-            // or need to move on to the next node to search.
-            if (snode.fields_.empty()) {
-                pval_ = snode.node_->content.get();
-                if (!pval_) {
-                    // ...but a '#' matches the parent topic
-                    if ((child = snode.node_->children.find("#")) != map_end) {
-                        pval_ = child->second->content.get();
+                // A multi-level wildcard matches all the remaining fields
+                if (snode.multi_) {
+                    // ... so all we need is its value.
+                    if ((pval_ = snode.node_->content.get()) != nullptr)
                         return;
-                    }
-                    this->next();
+                    continue;
                 }
-                return;
-            }
 
-            // Get the next field of the topic to search
-            auto field = std::move(snode.fields_.front());
-            snode.fields_.pop_front();
+                const auto map_end = snode.node_->children.end();
+                typename node_map::iterator child;
 
-            // Look for an exact match
-            if ((child = snode.node_->children.find(field)) != map_end) {
-                nodes_.push_back({child->second.get(), snode.fields_});
-            }
+                // If we're at the end of the topic fields, this node is a
+                // match if it has a value.
+                if (snode.fields_.empty()) {
+                    // ...but a '#' child also matches the parent level, so
+                    // it needs to be searched as well.
+                    if ((child = snode.node_->children.find("#")) != map_end)
+                        nodes_.push_back(search_node::multi(child->second.get()));
 
-            // Topics starting with '$' don't match wildcards in the first field
-            // MQTT v5 Spec, Section 4.7.2:
-            // https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html#_Toc3901246
+                    if ((pval_ = snode.node_->content.get()) != nullptr)
+                        return;
+                    continue;
+                }
 
-            if (!snode.first_ || field.empty() || field[0] != '$') {
-                // Look for a single-field wildcard match
-                if ((child = snode.node_->children.find("+")) != map_end) {
+                // Get the next field of the topic to search
+                auto field = std::move(snode.fields_.front());
+                snode.fields_.pop_front();
+
+                // Look for an exact match
+                if ((child = snode.node_->children.find(field)) != map_end) {
                     nodes_.push_back({child->second.get(), snode.fields_});
                 }
 
-                // Look for a terminating match
-                if ((child = snode.node_->children.find("#")) != map_end) {
-                    // By definition, a '#' is a terminating leaf
-                    pval_ = child->second->content.get();
-                    return;
+                // Topics starting with '$' don't match wildcards in the first field
+                // MQTT v5 Spec, Section 4.7.2:
+                // https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html#_Toc3901246
+
+                if (!snode.first_ || field.empty() || field[0] != '$') {
+                    // Look for a single-field wildcard match
+                    if ((child = snode.node_->children.find("+")) != map_end) {
+                        nodes_.push_back({child->second.get(), snode.fields_});
+                    }
+
+                    // Look for a multi-level wildcard match
+                    if ((child = snode.node_->children.find("#")) != map_end) {
+                        nodes_.push_back(search_node::multi(child->second.get()));
+                    }
                 }
             }
-
-            this->next();
         }
 
         friend class topic_matcher;
 
-        match_iterator() : pval_{nullptr} {}
+        match_iterator() = default;
         match_iterator(value_type* pval) : pval_{pval} {}
-        match_iterator(node* root, const string& topic) : pval_{nullptr} {
+        match_iterator(node* root, const string& topic) {
             auto v = topic::split(topic);
             std::forward_list<string> fields{v.begin(), v.end()};
             nodes_.push_back(search_node{root, std::move(fields), true});
@@ -476,10 +488,12 @@ public:
     }
     /**
      * Determines if the collection is empty.
+     * Nodes left without a value by remove() are not counted, whether or not
+     * the collection has been pruned.
      * @return @em true if the collection is empty, @em false if it contains
      *         any filters.
      */
-    bool empty() const { return root_.empty(); }
+    bool empty() const { return !(cbegin() != cend()); }
     /**
      * Inserts a new key/value pair into the collection.
      * @param val The value to place in the collection.
@@ -528,7 +542,8 @@ public:
         value_ptr valpair;
         nd->content.swap(valpair);
 
-        return (valpair) ? std::make_unique<mapped_type>(valpair->second) : mapped_ptr{};
+        return (valpair) ? std::make_unique<mapped_type>(std::move(valpair->second))
+                         : mapped_ptr{};
     }
     /**
      * Removes the empty nodes in the collection.

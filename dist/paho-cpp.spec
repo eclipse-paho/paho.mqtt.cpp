@@ -1,6 +1,6 @@
 Summary:            MQTT CPP Client
 Name:               paho-cpp
-Version:            1.6.0
+Version:            1.7.0
 Release:            0%{?dist}
 License:            Eclipse Eclipse Public License 2.0 and Distribution License 1.0
 Group:              Development/Tools

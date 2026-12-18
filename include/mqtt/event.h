@@ -78,10 +78,11 @@ struct shutdown_event
  * @li **message** A message arrived from the server.
  * @li **connected** The client connected. If the client was configured for
  * automatic reconnects, this can be from a reconnection. (No data)
- * @li **connection lost** The client lost the connection. (No data)
+ * @li **connection lost** The client lost the connection, without receiving
+ * a DISCONNECT packet. (No data)
  * @li **disconnected** (v5) The client received a DISCONNECT packet from
  * the server. This includes the reason code and properties for the
- * disconnect.
+ * disconnect. It is not followed by a 'connection lost' event.
  */
 class event
 {
@@ -205,7 +206,7 @@ public:
      * @return @em true if this event is a shutdown request, @em false
      *         otherwise.
      */
-    bool is_shutdown() const { return std::holds_alternative<disconnected_event>(evt_); }
+    bool is_shutdown() const { return std::holds_alternative<shutdown_event>(evt_); }
     /**
      * Determines if this is any type of client disconnect or shutdown.
      * @return @em true if this event is any type of client disconnect such

@@ -24,6 +24,7 @@
 #ifndef __mqtt_client_h
 #define __mqtt_client_h
 
+#include <atomic>
 #include <future>
 
 #include "mqtt/async_client.h"
@@ -48,7 +49,7 @@ class client : private callback
     /** The longest time to wait for an operation to complete.  */
     std::chrono::milliseconds timeout_;
     /** Callback supplied by the user (if any) */
-    callback* userCallback_;
+    std::atomic<callback*> userCallback_;
 
     /**
      * Creates a shared pointer to an existing non-heap object.
@@ -69,18 +70,20 @@ class client : private callback
     // Most are launched in a separate thread, for convenience, except
     // message_arrived, for performance.
     void connected(const string& cause) override {
-        std::async(std::launch::async, &callback::connected, userCallback_, cause).wait();
+        if (callback* cb = userCallback_)
+            std::async(std::launch::async, &callback::connected, cb, cause).wait();
     }
     void connection_lost(const string& cause) override {
-        std::async(std::launch::async, &callback::connection_lost, userCallback_, cause)
-            .wait();
+        if (callback* cb = userCallback_)
+            std::async(std::launch::async, &callback::connection_lost, cb, cause).wait();
     }
     void message_arrived(const_message_ptr msg) override {
-        userCallback_->message_arrived(msg);
+        if (callback* cb = userCallback_)
+            cb->message_arrived(msg);
     }
     void delivery_complete(delivery_token_ptr tok) override {
-        std::async(std::launch::async, &callback::delivery_complete, userCallback_, tok)
-            .wait();
+        if (callback* cb = userCallback_)
+            std::async(std::launch::async, &callback::delivery_complete, cb, tok).wait();
     }
 
     /** Non-copyable */
@@ -152,16 +155,31 @@ public:
     virtual ~client() {}
     /**
      * Connects to an MQTT server using the default options.
+     *
+     * If no callback was set with set_callback(), this also starts the
+     * queue that the consume_message() functions read. With a callback,
+     * messages go to the callback instead; call start_consuming()
+     * explicitly to also receive them through the queue.
      */
     virtual connect_response connect();
     /**
      * Connects to an MQTT server using the specified options.
+     *
+     * If no callback was set with set_callback(), this also starts the
+     * queue that the consume_message() functions read. With a callback,
+     * messages go to the callback instead; call start_consuming()
+     * explicitly to also receive them through the queue.
+     *
      * @param opts The connect options
      */
     virtual connect_response connect(connect_options opts);
     /**
      * Reconnects the client using options from the previous connect.
      * The client must have previously called connect() for this to work.
+     * @return The server's response to the new connection.
+     * @throw exception if the reconnect fails, the client is already
+     *  	  connected, or connect() was never called.
+     * @throw timeout_error if the reconnect doesn't complete in time.
      */
     virtual connect_response reconnect();
     /**
@@ -279,7 +297,14 @@ public:
     /**
      * Sets the callback listener to use for events that happen
      * asynchronously.
+     *
+     * Set this before calling connect(). When a callback is set, connect()
+     * does not start the message queue, so incoming messages are only
+     * delivered to the callback.
+     *
      * @param cb The callback functions
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous callback is kept.
      */
     virtual void set_callback(callback& cb);
     /**
@@ -369,6 +394,11 @@ public:
      * Start consuming messages.
      * This initializes the client to receive messages through a queue that
      * can be read synchronously.
+     *
+     * The client calls this on connect(), unless a callback was set. If a
+     * callback is set and this is called as well, each message goes to
+     * both the callback and the queue, so the queue must be read to keep it
+     * from growing without limit.
      */
     virtual void start_consuming() { cli_.start_consuming(); }
     /**

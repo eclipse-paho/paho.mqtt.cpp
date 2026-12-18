@@ -103,13 +103,27 @@ int iclient_persistence::persistence_get(void* handle, char* key, char** buffer,
     return MQTTCLIENT_PERSISTENCE_ERROR;
 }
 
+// When a message is acknowledged, the C library removes every key that it
+// might have used for it, most of which don't exist. If any of those fail, it
+// never completes the publish. So it's not an error if the key is missing.
+
 int iclient_persistence::persistence_remove(void* handle, char* key)
 {
+    if (!handle || !key)
+        return MQTTCLIENT_PERSISTENCE_ERROR;
+
+    auto persist = static_cast<iclient_persistence*>(handle);
+
     try {
-        if (handle && key) {
-            static_cast<iclient_persistence*>(handle)->remove(key);
+        persist->remove(key);
+        return MQTTASYNC_SUCCESS;
+    }
+    catch (...) {
+    }
+
+    try {
+        if (!persist->contains_key(key))
             return MQTTASYNC_SUCCESS;
-        }
     }
     catch (...) {
     }

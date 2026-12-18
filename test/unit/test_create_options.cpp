@@ -44,6 +44,42 @@ TEST_CASE("create_options default ctor", "[options]")
     REQUIRE(opts.get_persist_qos0());
 }
 
+TEST_CASE("create_options mqtt version", "[options]")
+{
+    // By default, the client can connect with any version
+    create_options dflt;
+    REQUIRE(dflt.mqtt_version() == MQTTVERSION_5);
+    REQUIRE(!dflt.is_mqtt_version_set());
+
+    create_options opts{MQTTVERSION_5};
+    REQUIRE(opts.is_mqtt_version_set());
+
+    dflt.set_mqtt_version(MQTTVERSION_3_1_1);
+    REQUIRE(dflt.is_mqtt_version_set());
+
+    REQUIRE(!create_options_builder().finalize().is_mqtt_version_set());
+    REQUIRE(create_options_builder().mqtt_version(5).finalize().is_mqtt_version_set());
+
+    // Copy & move
+
+    create_options copy{opts};
+    REQUIRE(copy.is_mqtt_version_set());
+
+    create_options copyAsgn;
+    copyAsgn = opts;
+    REQUIRE(copyAsgn.is_mqtt_version_set());
+
+    create_options moved{std::move(copy)};
+    REQUIRE(moved.is_mqtt_version_set());
+
+    create_options moveAsgn;
+    moveAsgn = std::move(moved);
+    REQUIRE(moveAsgn.is_mqtt_version_set());
+
+    create_options withServer{"tcp://localhost:1883", "id", opts, NO_PERSISTENCE};
+    REQUIRE(withServer.is_mqtt_version_set());
+}
+
 /////////////////////////////////////////////////////////////////////////////
 //							create_options_builder
 /////////////////////////////////////////////////////////////////////////////

@@ -22,6 +22,8 @@
 
 #include <cstring>
 #include <iostream>
+#include <utility>
+#include <vector>
 
 #include "catch2_version.h"
 #include "mqtt/properties.h"
@@ -585,6 +587,144 @@ TEST_CASE("getting properties", "[properties]")
     }
 }
 
+// The assignment operators must release the memory the target already owns.
+// Leaks show up when the tests are run under LeakSanitizer.
+
+TEST_CASE("property assignment", "[property]")
+{
+    property strProp{property::RESPONSE_TOPIC, TOPIC};
+    property pairProp{property::USER_PROPERTY, NAME1, VALUE1};
+    property intProp{property::TOPIC_ALIAS, TOP_ALIAS};
+
+    SECTION("copy string over string")
+    {
+        property prop{property::CONTENT_TYPE, string{"text/plain"}};
+        prop = strProp;
+
+        REQUIRE(prop.type() == property::RESPONSE_TOPIC);
+        REQUIRE(get<string>(prop) == TOPIC);
+        // A true copy, not sharing the original's buffer
+        REQUIRE(prop.c_struct().value.data.data != strProp.c_struct().value.data.data);
+    }
+
+    SECTION("copy pair over pair")
+    {
+        property prop{property::USER_PROPERTY, NAME2, VALUE2};
+        prop = pairProp;
+
+        string name, value;
+        std::tie(name, value) = get<string_pair>(prop);
+        REQUIRE(name == NAME1);
+        REQUIRE(value == VALUE1);
+    }
+
+    SECTION("copy int over pair")
+    {
+        property prop{property::USER_PROPERTY, NAME2, VALUE2};
+        prop = intProp;
+
+        REQUIRE(prop.type() == property::TOPIC_ALIAS);
+        REQUIRE(get<uint16_t>(prop) == TOP_ALIAS);
+    }
+
+    SECTION("copy string over int")
+    {
+        property prop{intProp};
+        prop = strProp;
+        REQUIRE(get<string>(prop) == TOPIC);
+    }
+
+    SECTION("copy self-assignment")
+    {
+        property prop{strProp};
+        auto& self = prop;
+        prop = self;
+        REQUIRE(get<string>(prop) == TOPIC);
+    }
+
+    SECTION("move string over pair")
+    {
+        property prop{property::USER_PROPERTY, NAME2, VALUE2};
+        prop = std::move(strProp);
+
+        REQUIRE(get<string>(prop) == TOPIC);
+        REQUIRE(strProp.c_struct().value.data.data == nullptr);
+    }
+
+    SECTION("move self-assignment")
+    {
+        property prop{strProp};
+        auto& self = prop;
+        prop = std::move(self);
+        REQUIRE(get<string>(prop) == TOPIC);
+    }
+}
+
+// Every iterator holds a property, including end(), which is never
+// dereferenced. That property must start out empty.
+
+TEST_CASE("properties iterator", "[properties]")
+{
+    const properties props{
+        {property::RESPONSE_TOPIC, TOPIC},
+        {property::CORRELATION_DATA, CORR_ID},
+        {property::USER_PROPERTY, NAME1, VALUE1},
+        {property::TOPIC_ALIAS, TOP_ALIAS}
+    };
+
+    SECTION("prefix increment")
+    {
+        size_t n = 0;
+        for (auto p = props.begin(); p != props.end(); ++p) {
+            (void)*p;
+            ++n;
+        }
+        REQUIRE(n == 4);
+    }
+
+    SECTION("range for")
+    {
+        std::vector<property::code> codes;
+        for (const auto& prop : props) codes.push_back(prop.type());
+
+        REQUIRE(codes.size() == 4);
+        REQUIRE(codes[0] == property::RESPONSE_TOPIC);
+        REQUIRE(codes[1] == property::CORRELATION_DATA);
+        REQUIRE(codes[2] == property::USER_PROPERTY);
+        REQUIRE(codes[3] == property::TOPIC_ALIAS);
+    }
+
+    SECTION("postfix increment")
+    {
+        // Postfix copies the iterator, including its held property,
+        // both before and after it has been dereferenced.
+        auto p = props.begin();
+        auto prev = p++;
+        REQUIRE((*prev).type() == property::RESPONSE_TOPIC);
+        REQUIRE((*p).type() == property::CORRELATION_DATA);
+
+        prev = p++;
+        REQUIRE(get<binary>(*prev) == CORR_ID);
+        REQUIRE((*p).type() == property::USER_PROPERTY);
+    }
+
+    SECTION("copy end iterators")
+    {
+        auto e1 = props.end();
+        auto e2 = e1;
+        e2 = props.end();
+        REQUIRE(!(e1 != e2));
+    }
+
+    SECTION("empty properties")
+    {
+        const properties empty;
+        size_t n = 0;
+        for (auto p = empty.begin(); p != empty.end(); p++) ++n;
+        REQUIRE(n == 0);
+    }
+}
+
 TEST_CASE("properties copy and move", "[properties]")
 {
     properties orgProps{
@@ -706,5 +846,95 @@ TEST_CASE("properties copy and move", "[properties]")
 
         REQUIRE(orgProps.empty());
         REQUIRE(0 == orgProps.size());
+    }
+}
+
+// String and binary properties are sent with 16-bit lengths, so anything
+// longer must be rejected.
+
+TEST_CASE("property length limits", "[property]")
+{
+    const std::string MAX_STR(65535, 'x'), LONG_STR(65536, 'x');
+
+    property prop{property::CONTENT_TYPE, MAX_STR};
+    REQUIRE(prop.c_struct().value.data.len == 65535);
+
+    REQUIRE_THROWS_AS((property{property::CONTENT_TYPE, LONG_STR}), mqtt::exception);
+    REQUIRE_THROWS_AS((property{property::CORRELATION_DATA, LONG_STR}), mqtt::exception);
+    REQUIRE_THROWS_AS((property{property::USER_PROPERTY, LONG_STR, "val"}), mqtt::exception);
+    REQUIRE_THROWS_AS((property{property::USER_PROPERTY, "name", LONG_STR}), mqtt::exception);
+}
+
+TEST_CASE("property copy assignment releases previous buffer", "[property]")
+{
+    property dst{property::RESPONSE_TOPIC, string(100, 'x')};
+
+    property src{property::RESPONSE_TOPIC, "new value"};
+
+    dst = src;
+
+    REQUIRE(get<string>(dst) == "new value");
+}
+
+TEST_CASE("property move assignment releases previous buffer", "[property]")
+{
+    property dst{property::RESPONSE_TOPIC, string(100, 'x')};
+
+    property src{property::RESPONSE_TOPIC, "new value"};
+
+    dst = std::move(src);
+
+    REQUIRE(get<string>(dst) == "new value");
+    REQUIRE(src.c_struct().identifier == 0);
+}
+
+TEST_CASE("property assignment handles different value types", "[property]")
+{
+    SECTION("copy string pair to integer")
+    {
+        property dst{property::USER_PROPERTY, "key", "value"};
+        property src{property::MESSAGE_EXPIRY_INTERVAL, 42};
+
+        dst = src;
+
+        REQUIRE(get<uint32_t>(dst) == 42);
+    }
+
+    SECTION("move binary to string pair")
+    {
+        property dst{property::CORRELATION_DATA, binary{"\x01\x02", 2}};
+        property src{property::USER_PROPERTY, "key", "new"};
+
+        dst = std::move(src);
+
+        auto [name, value] = get<string_pair>(dst);
+        REQUIRE(name == "key");
+        REQUIRE(value == "new");
+        REQUIRE(src.c_struct().identifier == 0);
+    }
+
+    SECTION("self assignment")
+    {
+        property prop{property::RESPONSE_TOPIC, "keep"};
+
+        auto& same = prop;
+        prop = same;
+        prop = std::move(same);
+
+        REQUIRE(get<string>(prop) == "keep");
+    }
+
+    SECTION("copy assignment replaces string pair")
+    {
+        property dst{property::USER_PROPERTY, "old-key", "old-value"};
+
+        property src{property::USER_PROPERTY, "new-key", "new-value"};
+
+        dst = src;
+
+        auto [name, value] = get<string_pair>(dst);
+
+        REQUIRE(name == "new-key");
+        REQUIRE(value == "new-value");
     }
 }

@@ -193,4 +193,46 @@ string topic_filter::to_string() const
 }
 
 /////////////////////////////////////////////////////////////////////////////
+//  						Topic Validation
+/////////////////////////////////////////////////////////////////////////////
+
+// Checks the parts of a topic name or filter that apply to both: the C
+// library passes them on as NUL-terminated strings and writes their length
+// into a 16-bit field without checking it.
+static void validate_topic_str(const string& topic, ReasonCode rc, const char* what)
+{
+    if (topic.find('\0') != string::npos) {
+        throw exception(
+            MQTTASYNC_TOPICNAME_TRUNCATED, rc, string{what} + " contains a NUL character"
+        );
+    }
+    if (topic.length() > MAX_TOPIC_LEN) {
+        throw exception(MQTTASYNC_FAILURE, rc, string{what} + " is longer than 65535 bytes");
+    }
+}
+
+void validate_topic_name(const string& topic)
+{
+    const auto rc = ReasonCode::TOPIC_NAME_INVALID;
+
+    validate_topic_str(topic, rc, "Topic name");
+
+    if (topic.empty())
+        throw exception(MQTTASYNC_FAILURE, rc, "Topic name is empty");
+
+    if (topic.find_first_of("+#") != string::npos)
+        throw exception(MQTTASYNC_FAILURE, rc, "Topic name contains a wildcard");
+}
+
+void validate_topic_filter(const string& filter)
+{
+    validate_topic_str(filter, ReasonCode::TOPIC_FILTER_INVALID, "Topic filter");
+}
+
+void validate_topic_filters(const string_collection& filters)
+{
+    for (size_t i = 0; i < filters.size(); ++i) validate_topic_filter(filters[i]);
+}
+
+/////////////////////////////////////////////////////////////////////////////
 }  // namespace mqtt

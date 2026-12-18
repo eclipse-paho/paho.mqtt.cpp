@@ -24,7 +24,7 @@ The library has the following features:
 - Blocking and non-blocking APIs
 - Modern C++ interface (C++17)
 
-This code requires the [Paho C library](https://github.com/eclipse/paho.mqtt.c) by Ian Craggs, et al., specifically version 1.3.16 or possibly later.
+This code requires the [Paho C library](https://github.com/eclipse/paho.mqtt.c) by Ian Craggs, et al., specifically version 1.3.17 or possibly later.
 
 ## Latest News
 
@@ -34,19 +34,42 @@ To keep up with the latest announcements for this project, or to ask questions:
 
 **Email:** [Eclipse Paho Mailing List](https://accounts.eclipse.org/mailing-list/paho-dev)
 
-### What's New in v1.6.x
+### What's New in v1.7.x
 
-The v1.6.x is tested and builds around the latest Paho C v1.3.16, which has a number of performance enhancements and reduces a number of latency issues in connecting and publishing. Some additional updates:
+The v1.7.x releases are mostly about reliability, with a large number of bug fixes, stricter checking of application data, and a few small additions to the API. It is tested with, and requires, Paho C v1.3.17 or later.
 
-- Bumped Paho C submodule to v1.3.16 and updated directory name to externals/paho.mqtt.c
-    - Some significant performance increases (lower latency) for connect and publish
-- Fixes to topic matching:
-    - Fixed `topic_matcher` and `topic_filter` to properly match parent with multi-level ('#') wildcard.
-    - Slight optimization of `topic_filter` to do simple string comparison if the filter does not contain wildcards.
-    - Prevent undefined behaviour on empty topic matching
-- Set a minimum version for Paho C in the CMake file.
-- Debian .deb file properly versioned, and adds the architecture to the .deb file name.
-- Fixed post-reconnect crash in the sync `client`
+- Memory safety:
+    - Fixed use-after-free bugs with WebSocket HTTP headers in copied `connect_options`, and when restarting the consumer queue.
+    - Fixed memory leaks and uninitialized memory in the v5 `properties`.
+    - Fixed unbounded memory growth in the sync `client` when using a callback.
+- Connecting and reconnecting:
+    - `reconnect()` now reports failures instead of hanging, returns the new connect response, and works after a manual `disconnect()`.
+    - `reconnect()` can be called from the disconnected handler, which now runs after the connection is closed.
+    - The connect listener is no longer called twice for each connection.
+    - `connection_lost()` is now called when an MQTT v5 server sends a DISCONNECT, if the application uses neither a disconnected handler nor the consumer queue.
+    - The update connection handler is now also called before `reconnect()`, so it can supply new credentials.
+- Thread safety:
+    - Fixed data races in the token getters, and between the application setting handlers or reconnecting and the library's callbacks.
+    - A callback or handler that the library rejects, because a connection is in progress, no longer replaces the previous one.
+- Consumers and events:
+    - Fixed the detection of shutdown and disconnect events.
+    - Consuming events without first starting the consumer now throws an exception instead of crashing.
+- Fixed `topic_matcher` searches that missed some matching filters.
+- Validation and security:
+    - Invalid topics, and fields that are too long for the protocol, now throw an exception instead of being silently truncated. The topic checks are also available to applications, like `validate_topic_name()` and `validate_topic_filter()`.
+    - The library clears its copies of passwords from memory when they're no longer used.
+    - Documented that TLS hostname verification is _off_ by default. Most applications should turn it on with `ssl_options::set_verify(true)`.
+- Added the CMake option `PAHO_ENABLE_CPACK` to allow CPack configuration to be disabled.
+
+Some of these fixes change behavior that existing applications might rely on:
+
+- The sync `client::connect()` no longer starts the consumer queue if a callback is set. An application that uses both must call `start_consuming()` itself.
+- The listener passed to `connect()` is no longer called on each automatic reconnect. Use `callback::connected()` or `set_connected_handler()` instead.
+- `reconnect()` returns a new token, and throws if the client is already connected.
+- `connect()` throws if the client is already connected, or if another connect is in progress.
+- The update connection handler is also called by `reconnect()`.
+- If the MQTT version is set in the `create_options`, it's also used to connect when the `connect_options` don't have a version. Before, that connected with v3.1.1.
+- To publish before calling `connect()`, the MQTT version must be set in the `create_options`. The client can then only connect with that version.
 
 For the full list of updates in each release, see the [CHANGELOG](https://github.com/eclipse-paho/paho.mqtt.cpp/blob/master/CHANGELOG.md).
 
@@ -72,7 +95,7 @@ _CMake_  is a cross-platform build system suitable for Unix and non-Unix platfor
 
 * cmake v3.13
 
-The Paho C++ library requires the Paho C library, v1.3.16 or greater to be built and installed. That can be done before building this library, or it can be done here using the CMake `PAHO_WITH_MQTT_C` build option to build both libraries at the same time. This also guarantees that a proper version of the C library is used, and that it is build with compatible options.
+The Paho C++ library requires the Paho C library, v1.3.17 or greater to be built and installed. That can be done before building this library, or it can be done here using the CMake `PAHO_WITH_MQTT_C` build option to build both libraries at the same time. This also guarantees that a proper version of the C library is used, and that it is build with compatible options.
 
 ### Build Options
 
@@ -86,12 +109,15 @@ PAHO_WITH_SSL | TRUE (*nix), FALSE (Win32) | Whether to build SSL/TLS support in
 PAHO_BUILD_DOCUMENTATION | FALSE | Create the HTML API documentation (requires _Doxygen_)
 PAHO_BUILD_EXAMPLES | FALSE | Whether to build the example programs
 PAHO_BUILD_TESTS | FALSE | Build the unit tests. (Requires _Catch2_)
-PAHO_BUILD_DEB_PACKAGE | FALSE | Flag that configures cpack to build a Debian/Ubuntu package
+PAHO_ENABLE_CPACK | TRUE | Flag that configures CPack to build an archive/package
+PAHO_BUILD_DEB_PACKAGE | FALSE (*nix only) | Flag that configures CPack to build a Debian/Ubuntu package
 PAHO_WITH_MQTT_C | FALSE | Whether to build the bundled Paho C library
 
 Enabling `PAHO_WITH_MQTT_C` builds and links in the Paho C library using compatible build options. If this is enabled, it passes the `PAHO_WITH_SSL` option to the C library, and also sets the options `PAHO_HIGH_PERFORMANCE` and `PAHO_WITH_UNIX_SOCKETS` for the C lib. These can be disabled in the cache before building if desired.
 
 In addition, the C++ build might commonly use `CMAKE_PREFIX_PATH` to help the build system find the location of the Paho C library if it was built separately.
+
+Setting `PAHO_ENABLE_CPACK` will configure CPack to create a ZIP file on Windows, or a TGZ tarball on *nix systems. If `PAHO_BUILD_DEB_PACKAGE` is set on *nix, it will configure for a .deb file instead of the tarball.
 
 ### Build the Paho C++ and Paho C libraries together
 
@@ -101,7 +127,7 @@ This requires the CMake option `PAHO_WITH_MQTT_C` set.
 ```
 $ git clone https://github.com/eclipse/paho.mqtt.cpp
 $ cd paho.mqtt.cpp
-$ git co v1.6.0
+$ git co v1.7.0
 
 $ git submodule update --init
 
@@ -146,13 +172,13 @@ _Catch2_ can be found here: [Catch2](https://github.com/catchorg/Catch2).  You m
 
 #### Building the Paho C library
 
-The Paho C library can be built automatically when building this library by enabling the CMake build option, `PAHO_WITH_MQTT_C`. That will build and install the Paho C library from a Git submodule, using a known-good version, and the proper build configuration for the C++ library. But iIf you want to manually specify the build configuration of the Paho C library or use a different version, then it must be built and installed before building the C++ library. Note, this version of the C++ library requires Paho C v1.3.16 or greater.
+The Paho C library can be built automatically when building this library by enabling the CMake build option, `PAHO_WITH_MQTT_C`. That will build and install the Paho C library from a Git submodule, using a known-good version, and the proper build configuration for the C++ library. But iIf you want to manually specify the build configuration of the Paho C library or use a different version, then it must be built and installed before building the C++ library. Note, this version of the C++ library requires Paho C v1.3.17 or greater.
 
 To download and build the Paho C library:
 
     $ git clone https://github.com/eclipse/paho.mqtt.c.git
     $ cd paho.mqtt.c
-    $ git checkout v1.3.16
+    $ git checkout v1.3.17
 
     $ cmake -Bbuild -H. -DPAHO_ENABLE_TESTING=OFF -DPAHO_WITH_SSL=ON -DPAHO_HIGH_PERFORMANCE=ON
     $ sudo cmake --build build/ --target install
@@ -173,7 +199,7 @@ If the Paho C library is not already installed, the recommended version can be b
 
     $ git clone https://github.com/eclipse/paho.mqtt.cpp
     $ cd paho.mqtt.cpp
-    $ git co v1.6.0
+    $ git co v1.7.0
     $ git submodule update --init
 
     $ cmake -Bbuild -H. -DPAHO_WITH_MQTT_C=ON -DPAHO_BUILD_EXAMPLES=ON

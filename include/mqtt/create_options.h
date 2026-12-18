@@ -87,6 +87,9 @@ class create_options
     /** The persistence for the client */
     persistence_type persistence_{};
 
+    /** Whether the application chose the MQTT version */
+    bool versionSet_{false};
+
     /** The client and tests have special access */
     friend class async_client;
     friend class create_options_builder;
@@ -106,7 +109,7 @@ public:
      * @param mqttVersion The MQTT version used to create the client.
      */
     explicit create_options(int mqttVersion) : create_options() {
-        opts_.MQTTVersion = mqttVersion;
+        set_mqtt_version(mqttVersion);
     }
     /**
      * Default create options, but with off-line buffering enabled.
@@ -171,7 +174,8 @@ public:
         : opts_{opts.opts_},
           serverURI_{serverURI},
           clientId_{clientId},
-          persistence_{persistence} {}
+          persistence_{persistence},
+          versionSet_{opts.versionSet_} {}
     /**
      * Copy constructor.
      * @param opts The other options.
@@ -180,7 +184,8 @@ public:
         : opts_{opts.opts_},
           serverURI_{opts.serverURI_},
           clientId_{opts.clientId_},
-          persistence_{opts.persistence_} {}
+          persistence_{opts.persistence_},
+          versionSet_{opts.versionSet_} {}
     /**
      * Move constructor.
      * @param opts The other options.
@@ -189,7 +194,8 @@ public:
         : opts_{opts.opts_},
           serverURI_{std::move(opts.serverURI_)},
           clientId_{std::move(opts.clientId_)},
-          persistence_{std::move(opts.persistence_)} {}
+          persistence_{std::move(opts.persistence_)},
+          versionSet_{opts.versionSet_} {}
 
     create_options& operator=(const create_options& rhs);
     create_options& operator=(create_options&& rhs);
@@ -237,6 +243,9 @@ public:
      *  		 disconnected.
      * @param anyTime If @em true, allows you to publish messages before the
      *  			  first successful connection.
+     *  			  To publish before calling connect(), the MQTT version
+     *  			  must also be set in these options. The client can then
+     *  			  only connect with that version.
      */
     void set_send_while_disconnected(bool on, bool anyTime = false) {
         opts_.sendWhileDisconnected = to_int(on);
@@ -259,9 +268,26 @@ public:
     int mqtt_version() const { return opts_.MQTTVersion; }
     /**
      * Sets the MQTT version used to create the client.
+     *
+     * This is only required if the application will publish messages before
+     * calling connect(). See set_send_while_disconnected(). Otherwise, if
+     * it's not set, the client can connect with any version.
+     *
+     * If it is set, it's also the version used to connect when the connect
+     * options don't specify one.
+     *
      * @param ver The MQTT version used to create the client.
      */
-    void set_mqtt_version(int ver) { opts_.MQTTVersion = ver; }
+    void set_mqtt_version(int ver) {
+        opts_.MQTTVersion = ver;
+        versionSet_ = true;
+    }
+    /**
+     * Determines if the application set the MQTT version.
+     * @return @em true if the MQTT version was set, @em false if it is the
+     *  	   default, which allows the client to connect with any version.
+     */
+    bool is_mqtt_version_set() const noexcept { return versionSet_; }
     /**
      * Whether the oldest messages are deleted when the output buffer is
      * full.
@@ -360,6 +386,9 @@ public:
      *  		 disconnected.
      * @param anyTime If @em true, allows you to publish messages before the
      *  			  first successful connection.
+     *  			  To publish before calling connect(), the MQTT version
+     *  			  must also be set in these options. The client can then
+     *  			  only connect with that version.
      * @return A reference to this object.
      */
     auto send_while_disconnected(bool on = true, bool anyTime = false) -> self& {
@@ -378,10 +407,18 @@ public:
     }
     /**
      * Sets the MQTT version used to create the client.
+     *
+     * This is only required if the application will publish messages before
+     * calling connect(). See set_send_while_disconnected(). Otherwise, if
+     * it's not set, the client can connect with any version.
+     *
+     * If it is set, it's also the version used to connect when the connect
+     * options don't specify one.
+     *
      * @param ver The MQTT version used to create the client.
      */
     auto mqtt_version(int ver) -> self& {
-        opts_.opts_.MQTTVersion = ver;
+        opts_.set_mqtt_version(ver);
         return *this;
     }
     /**

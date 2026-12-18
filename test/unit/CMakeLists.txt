@@ -38,10 +38,12 @@ add_executable(unit_tests unit_tests.cpp
     test_connect_options.cpp
     test_create_options.cpp
     test_disconnect_options.cpp
+    test_event.cpp
     test_exception.cpp
     test_message.cpp
     test_persistence.cpp
     test_properties.cpp
+    test_reason_code.cpp
     test_response_options.cpp
     test_string_collection.cpp
     test_subscribe_options.cpp
@@ -88,8 +90,9 @@ endif()
 if(WIN32 AND PAHO_BUILD_SHARED)
     if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.21")
         add_custom_command(TARGET unit_tests POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy -t $<TARGET_FILE_DIR:unit_tests>
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
                 $<TARGET_RUNTIME_DLLS:unit_tests>
+                $<TARGET_FILE_DIR:unit_tests>
             COMMAND_EXPAND_LISTS
         )
     else()

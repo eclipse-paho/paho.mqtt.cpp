@@ -24,7 +24,7 @@ namespace mqtt {
 
 create_options::create_options(int mqttVersion, int maxBufferedMessages)
 {
-    opts_.MQTTVersion = mqttVersion;
+    set_mqtt_version(mqttVersion);
 
     if (maxBufferedMessages != 0) {
         opts_.sendWhileDisconnected = to_int(true);
@@ -41,6 +41,7 @@ create_options& create_options::operator=(const create_options& rhs)
         serverURI_ = rhs.serverURI_;
         clientId_ = rhs.clientId_;
         persistence_ = rhs.persistence_;
+        versionSet_ = rhs.versionSet_;
     }
     return *this;
 }
@@ -52,6 +53,7 @@ create_options& create_options::operator=(create_options&& rhs)
         serverURI_ = std::move(rhs.serverURI_);
         clientId_ = std::move(rhs.clientId_);
         persistence_ = std::move(rhs.persistence_);
+        versionSet_ = rhs.versionSet_;
     }
     return *this;
 }

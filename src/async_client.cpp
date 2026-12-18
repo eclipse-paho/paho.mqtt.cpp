@@ -25,13 +25,13 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "mqtt/disconnect_options.h"
 #include "mqtt/message.h"
 #include "mqtt/response_options.h"
 #include "mqtt/token.h"
-
-#define UNUSED(x) (void)(x)
+#include "mqtt/topic.h"
 
 namespace mqtt {
 
@@ -46,8 +46,13 @@ void async_client::create()
 
     // The C client, when created for v5, can accommodate any version for
     // connections. This leaves the version solely to the connection.
+    //
+    // But if messages can be queued before connecting, the C client needs to
+    // have the actual version from the start. It's used to name the messages
+    // in persistence, and if it changed, they would never be removed.
     auto copts{opts.opts_};
-    copts.MQTTVersion = MQTTVERSION_5;
+    if (!is_version_locked())
+        copts.MQTTVersion = MQTTVERSION_5;
 
     auto serverURI = opts.get_server_uri();
     auto clientId = opts.get_client_id();
@@ -80,11 +85,122 @@ void async_client::create()
             persist_.get(), &copts
         );
     }
+    // These are always installed, even if the application doesn't use them,
+    // since they're needed to report a DISCONNECT from the server.
+    if (rc == MQTTASYNC_SUCCESS)
+        rc = MQTTAsync_setConnected(cli_, this, &async_client::on_connected);
+
+    if (rc == MQTTASYNC_SUCCESS)
+        rc = MQTTAsync_setConnectionLostCallback(
+            cli_, this, &async_client::on_connection_lost
+        );
+
     if (rc != MQTTASYNC_SUCCESS)
         throw exception(rc);
 }
 
 async_client::~async_client() { MQTTAsync_destroy(&cli_); }
+
+// --------------------------------------------------------------------------
+// MQTT version
+
+bool async_client::is_version_locked() const
+{
+    const auto& copts = createOpts_.opts_;
+    return createOpts_.is_mqtt_version_set() && to_bool(copts.sendWhileDisconnected) &&
+           to_bool(copts.allowDisconnectedSendAtAnyTime);
+}
+
+void async_client::prepare_connect(connect_options& opts) const
+{
+    const int ver = createOpts_.mqtt_version();
+
+    if (createOpts_.is_mqtt_version_set())
+        opts.apply_client_version(ver);
+
+    // A client created for any v3.x can use a specific one.
+    const int connVer = opts.opts_.MQTTVersion;
+    const bool anyV3 = (ver == MQTTVERSION_DEFAULT && connVer < MQTTVERSION_5);
+
+    if (is_version_locked() && connVer != ver && !anyV3) {
+        throw exception(
+            MQTTASYNC_WRONG_MQTT_VERSION,
+            "The MQTT version to connect is not the one used to create the client"
+        );
+    }
+
+    // The C lib is very picky about version and clean start/session
+    if (connVer < MQTTVERSION_5)
+        opts.opts_.cleanstart = 0;
+    else
+        opts.opts_.cleansession = 0;
+}
+
+token_ptr async_client::start_connect(connect_options opts, token_ptr tok)
+{
+    // The C library silently ignores a connect request while connected,
+    // so the token would never complete.
+    if (is_connected())
+        throw exception(MQTTASYNC_FAILURE, "Already connected");
+
+    // TODO: We should update the MQTT version from the response
+    //  	(when the server confirms the requested version)
+    prepare_connect(opts);
+
+    opts.set_token(tok);
+    add_token(tok);
+
+    // These need to be set before the connection can complete, since the
+    // application could publish from a callback.
+    const int prevVersion = mqttVersion_;
+    const bool prevRequested = connectRequested_;
+
+    mqttVersion_ = opts.opts_.MQTTVersion;
+    connectRequested_ = true;
+
+    // The C library's thread reads the token in on_connected().
+    token_ptr prevTok;
+    {
+        guard g(lock_);
+        prevTok = std::exchange(connTok_, tok);
+    }
+
+    // The previous options aren't replaced until the C library accepts the
+    // request. If another connect is in progress, it rejects this one, and
+    // the one in progress may still be using them.
+    int rc = MQTTAsync_connect(cli_, &opts.opts_);
+
+    if (rc != MQTTASYNC_SUCCESS) {
+        mqttVersion_ = prevVersion;
+        connectRequested_ = prevRequested;
+        {
+            guard g(lock_);
+            connTok_ = std::move(prevTok);
+        }
+        remove_token(tok);
+        throw exception(rc);
+    }
+
+    // The C library copies the options, except for the HTTP headers, which
+    // it keeps a pointer to. A move keeps them in place. (#395)
+    guard g(lock_);
+    connOpts_ = std::move(opts);
+    return tok;
+}
+
+void async_client::check_publish_version() const
+{
+    const auto& copts = createOpts_.opts_;
+
+    if (!connectRequested_ && !createOpts_.is_mqtt_version_set() &&
+        to_bool(copts.sendWhileDisconnected) &&
+        to_bool(copts.allowDisconnectedSendAtAnyTime)) {
+        throw exception(
+            MQTTASYNC_WRONG_MQTT_VERSION,
+            "Publishing before connect() requires the MQTT version in the create options"
+        );
+    }
+}
 
 // --------------------------------------------------------------------------
 // Class static callbacks.
@@ -97,9 +213,8 @@ async_client::~async_client() { MQTTAsync_destroy(&cli_); }
 //
 // Installed via MQTTAsync_setConnected()
 //
-// This is installed with the normal callbacks and with a call to
-// reconnect() to indicate that it succeeded. It signals the client's
-// connect token then calls any registered callbacks.
+// This is installed when the client is created. It calls the user callback
+// and connected handler, and queues a connected event for the consumer.
 void async_client::on_connected(void* context, char* cause)
 {
     if (!context)
@@ -107,13 +222,27 @@ void async_client::on_connected(void* context, char* cause)
 
     async_client* cli = static_cast<async_client*>(context);
 
-    auto tok = cli->connTok_;
-    if (tok)
+    // A disconnect is normally reported when the previous connection closes.
+    // This is only in case the C library didn't tell us that it did.
+    cli->report_disconnected();
+
+    // For connect() and reconnect(), the C library completes the token
+    // through its success callback before calling this, and an automatic
+    // reconnect leaves the previous connect token as it was.
+    token_ptr tok;
+    connection_handler connHandler;
+    thread_queue<event>* que;
+    {
+        guard g(cli->lock_);
+        tok = cli->connTok_;
+        connHandler = cli->connHandler_;
+        que = cli->que_.get();
+    }
+
+    if (tok && !tok->is_complete())
         tok->on_success(nullptr);
 
     callback* cb = cli->userCallback_;
-    auto& connHandler = cli->connHandler_;
-    auto& que = cli->que_;
 
     if (cb || connHandler || que) {
         string cause_str = cause ? string{cause} : string{};
@@ -134,16 +263,21 @@ void async_client::on_connected(void* context, char* cause)
     }
 }
 
-// Callback for when the connection is (unecpectedly) lost. This
-// typically happens if the network goes down or if the server drops the
-// connection due to a protocol violation.
+// Callback for when the connection is lost. This typically happens if the
+// network goes down or if the server drops the connection.
 //
-// This is called from the MQTTAsync_connectionLost registered via
-// MQTTAsync_setCallbacks().
+// The C library (v1.3.17 and later) also calls this when a v5 server sends a
+// DISCONNECT packet, after it calls on_disconnected() and then closes the
+// connection. That is reported to the application as a disconnect, if it has
+// a disconnected handler or is consuming events. Otherwise it's reported as a
+// lost connection.
+//
+// This is called from the MQTTAsync_connectionLost registered when the
+// client is created.
 //
 // It calls the registered handlers then, if there's a consumer queue, it
-// places a null pointer in the queue to alert the consumer to a closed
-// connection.
+// places a 'connection lost' event in the queue to alert the consumer to a
+// closed connection.
 void async_client::on_connection_lost(void* context, char* cause)
 {
     if (!context)
@@ -151,9 +285,17 @@ void async_client::on_connection_lost(void* context, char* cause)
 
     async_client* cli = static_cast<async_client*>(context);
 
+    if (cli->report_disconnected())
+        return;
+
     callback* cb = cli->userCallback_;
-    auto& connLostHandler = cli->connLostHandler_;
-    auto& que = cli->que_;
+    connection_handler connLostHandler;
+    thread_queue<event>* que;
+    {
+        guard g(cli->lock_);
+        connLostHandler = cli->connLostHandler_;
+        que = cli->que_.get();
+    }
 
     if (cb || connLostHandler || que) {
         string cause_str = cause ? string(cause) : string();
@@ -176,6 +318,11 @@ void async_client::on_connection_lost(void* context, char* cause)
 
 // Callback from the C lib for when a disconnect packet is received from
 // the server.
+//
+// At this point the client still counts as connected, so the application
+// couldn't reconnect from its handler. The C library closes the connection
+// next, then calls on_connection_lost(), so this saves the information from
+// the packet to be reported from there.
 void async_client::on_disconnected(
     void* context, MQTTProperties* cprops, MQTTReasonCodes reasonCode
 )
@@ -185,23 +332,18 @@ void async_client::on_disconnected(
 
     async_client* cli = static_cast<async_client*>(context);
 
-    auto& disconnectedHandler = cli->disconnectedHandler_;
-    auto& que = cli->que_;
+    auto evt = std::make_unique<disconnected_event>();
+    evt->props = properties(*cprops);
+    evt->reasonCode = ReasonCode(reasonCode);
 
-    if (disconnectedHandler || que) {
-        properties props(*cprops);
-
-        if (disconnectedHandler)
-            disconnectedHandler(props, ReasonCode(reasonCode));
-
-        if (que) {
-            try {
-                que->put(disconnected_event{std::move(props), ReasonCode(reasonCode)});
-            }
-            catch (const queue_closed&) {
-            }
-        }
+    {
+        guard g(cli->lock_);
+        cli->pendingDisconnect_ = std::move(evt);
     }
+
+    // Without a connection to lose, on_connection_lost() won't be called.
+    if (!cli->is_connected())
+        cli->report_disconnected();
 }
 
 // Callback for when a subscribed message arrives.
@@ -216,8 +358,13 @@ int async_client::on_message_arrived(
 
     async_client* cli = static_cast<async_client*>(context);
     callback* cb = cli->userCallback_;
-    auto& que = cli->que_;
-    auto& msgHandler = cli->msgHandler_;
+    message_handler msgHandler;
+    thread_queue<event>* que;
+    {
+        guard g(cli->lock_);
+        msgHandler = cli->msgHandler_;
+        que = cli->que_.get();
+    }
 
     if (cb || que || msgHandler) {
         size_t len = (topicLen == 0) ? strlen(topicName) : size_t(topicLen);
@@ -251,7 +398,11 @@ int async_client::on_update_connection(void* context, MQTTAsync_connectData* cda
 {
     if (context) {
         async_client* cli = static_cast<async_client*>(context);
-        auto& updateConnection = cli->updateConnectionHandler_;
+        update_connection_handler updateConnection;
+        {
+            guard g(cli->lock_);
+            updateConnection = cli->updateConnectionHandler_;
+        }
 
         if (updateConnection) {
             connect_data data(*cdata);
@@ -287,6 +438,44 @@ int async_client::on_update_connection(void* context, MQTTAsync_connectData* cda
 
 // --------------------------------------------------------------------------
 // Private methods
+
+// Reports a DISCONNECT packet from the server, if there is one that the
+// application hasn't been told about.
+//
+// Returns true if it was reported, or false if there was nothing to report
+// or the application doesn't have a disconnected handler or open queue.
+bool async_client::report_disconnected()
+{
+    std::unique_ptr<disconnected_event> evt;
+    disconnected_handler disconnectedHandler;
+    thread_queue<event>* que;
+    {
+        guard g(lock_);
+        evt = std::move(pendingDisconnect_);
+        if (!evt)
+            return false;
+        disconnectedHandler = disconnectedHandler_;
+        que = que_.get();
+    }
+
+    bool reported = false;
+
+    if (disconnectedHandler) {
+        reported = true;
+        disconnectedHandler(evt->props, evt->reasonCode);
+    }
+
+    if (que) {
+        try {
+            que->put(std::move(*evt));
+            reported = true;
+        }
+        catch (const queue_closed&) {
+        }
+    }
+
+    return reported;
+}
 
 void async_client::add_token(token_ptr tok)
 {
@@ -345,25 +534,19 @@ void async_client::remove_token(token* tok)
 
 void async_client::set_callback(callback& cb)
 {
-    {
-        guard g(lock_);
-        userCallback_ = &cb;
-    }
-    int rc = MQTTAsync_setConnected(cli_, this, &async_client::on_connected);
+    // Don't hold the client's lock when calling the C library. It has a lock
+    // of its own, which it holds when it calls our callbacks, and those take
+    // the client's lock. So, doing that here could deadlock. (#356)
+    //
+    // The other C callbacks were installed when the client was created.
+    check_ret(MQTTAsync_setCallbacks(
+        cli_, this, &async_client::on_connection_lost, &async_client::on_message_arrived,
+        nullptr /*&async_client::on_delivery_complete*/
+    ));
 
-    if (rc == MQTTASYNC_SUCCESS) {
-        MQTTAsync_setCallbacks(
-            cli_, this, &async_client::on_connection_lost, &async_client::on_message_arrived,
-            nullptr /*&async_client::on_delivery_complete*/
-        );
-    }
-    else {
-        MQTTAsync_setConnected(cli_, nullptr, nullptr);
-
-        guard g(lock_);
-        userCallback_ = nullptr;
-        throw exception(rc);
-    }
+    // Only replace the callback once the C library accepts the request, so
+    // that a rejected one is never called.
+    userCallback_ = &cb;
 }
 
 void async_client::disable_callbacks()
@@ -372,8 +555,15 @@ void async_client::disable_callbacks()
     // but the setCallback function currently does not accept a nullptr for
     // the "message arrived" parameter. So, for now we send it an empty
     // lambda function.
+    //
+    // The disconnected handler isn't disabled by this, so a DISCONNECT from
+    // the server still needs to be reported when the connection closes.
     int rc = MQTTAsync_setCallbacks(
-        cli_, this, nullptr,
+        cli_, this,
+        [](void* context, char*) {
+            if (context)
+                static_cast<async_client*>(context)->report_disconnected();
+        },
         [](void*, char*, int, MQTTAsync_message*) -> int { return to_int(true); }, nullptr
     );
 
@@ -381,40 +571,54 @@ void async_client::disable_callbacks()
         throw exception(rc);
 }
 
+// The handlers are read by the C library's threads, so they're swapped in
+// under the client's lock. The previous one is destroyed after it's released.
+//
+// The C callback is installed first, and the handler only replaced if the
+// C library accepts it, so a rejected handler is never called. The C library
+// rejects a request while the client is connecting or disconnecting.
+
 void async_client::set_connected_handler(connection_handler cb)
 {
-    connHandler_ = cb;
-    check_ret(::MQTTAsync_setConnected(cli_, this, &async_client::on_connected));
+    // on_connected() is always installed, when the client is created.
+    guard g(lock_);
+    std::swap(connHandler_, cb);
 }
 
 void async_client::set_connection_lost_handler(connection_handler cb)
 {
-    connLostHandler_ = cb;
+    // This is always installed when the client is created, but
+    // disable_callbacks() replaces it.
     check_ret(
         ::MQTTAsync_setConnectionLostCallback(cli_, this, &async_client::on_connection_lost)
     );
+    guard g(lock_);
+    std::swap(connLostHandler_, cb);
 }
 
 void async_client::set_disconnected_handler(disconnected_handler cb)
 {
-    disconnectedHandler_ = cb;
     check_ret(::MQTTAsync_setDisconnected(cli_, this, &async_client::on_disconnected));
+    guard g(lock_);
+    std::swap(disconnectedHandler_, cb);
 }
 
 void async_client::set_message_callback(message_handler cb)
 {
-    msgHandler_ = cb;
     check_ret(
         ::MQTTAsync_setMessageArrivedCallback(cli_, this, &async_client::on_message_arrived)
     );
+    guard g(lock_);
+    std::swap(msgHandler_, cb);
 }
 
 void async_client::set_update_connection_handler(update_connection_handler cb)
 {
-    updateConnectionHandler_ = cb;
     check_ret(
         ::MQTTAsync_setUpdateConnectOptions(cli_, this, &async_client::on_update_connection)
     );
+    guard g(lock_);
+    std::swap(updateConnectionHandler_, cb);
 }
 
 // --------------------------------------------------------------------------
@@ -424,70 +628,14 @@ token_ptr async_client::connect() { return connect(connect_options{}); }
 
 token_ptr async_client::connect(connect_options opts)
 {
-    // TODO: We should update the MQTT version from the response
-    //  	(when the server confirms the requested version)
-    mqttVersion_ = opts.opts_.MQTTVersion;
-
-    // The C lib is very picky about version and clean start/session
-    if (opts.opts_.MQTTVersion < 5)
-        opts.opts_.cleanstart = 0;
-    else
-        opts.opts_.cleansession = 0;
-
-    // TODO: If connTok_ is non-null, there could be a pending connect
-    // which might complete after creating/assigning a new one. If that
-    // happened, the callback would have the context address of the previous
-    // token which was destroyed. So for now, keep the old one alive within
-    // this function, and check the behavior of the C library...
-    auto tmpTok = connTok_;
-    connTok_ = token::create(token::Type::CONNECT, *this);
-    add_token(connTok_);
-
-    opts.set_token(connTok_);
-
-    // TODO: Lock!
-    connOpts_ = std::move(opts);
-    int rc = MQTTAsync_connect(cli_, &connOpts_.opts_);
-
-    if (rc != MQTTASYNC_SUCCESS) {
-        remove_token(connTok_);
-        connTok_.reset();
-        throw exception(rc);
-    }
-
-    UNUSED(tmpTok);
-    return connTok_;
+    return start_connect(std::move(opts), token::create(token::Type::CONNECT, *this));
 }
 
 token_ptr async_client::connect(connect_options opts, void* userContext, iaction_listener& cb)
 {
-    // Remember the requested protocol version
-    mqttVersion_ = opts.opts_.MQTTVersion;
-
-    // The C lib is very picky about version and clean start/session
-    if (opts.opts_.MQTTVersion < 5)
-        opts.opts_.cleanstart = 0;
-    else
-        opts.opts_.cleansession = 0;
-
-    // Keep the old connTok_ alive (see above)
-    auto tmpTok = connTok_;
-    connTok_ = token::create(token::Type::CONNECT, *this, userContext, cb);
-    add_token(connTok_);
-
-    opts.set_token(connTok_);
-
-    connOpts_ = std::move(opts);
-    int rc = MQTTAsync_connect(cli_, &connOpts_.opts_);
-
-    if (rc != MQTTASYNC_SUCCESS) {
-        remove_token(connTok_);
-        connTok_.reset();
-        throw exception(rc);
-    }
-
-    UNUSED(tmpTok);
-    return connTok_;
+    return start_connect(
+        std::move(opts), token::create(token::Type::CONNECT, *this, userContext, cb)
+    );
 }
 
 // --------------------------------------------------------------------------
@@ -495,25 +643,49 @@ token_ptr async_client::connect(connect_options opts, void* userContext, iaction
 
 token_ptr async_client::reconnect()
 {
-    auto tok = connTok_;
-
-    if (!tok)
-        throw exception(MQTTASYNC_FAILURE, "Can't reconnect before a successful connect");
-
-    tok->reset();
-    add_token(tok);
-
-    int rc = MQTTAsync_setConnected(cli_, this, &async_client::on_connected);
-
-    if (rc == MQTTASYNC_SUCCESS)
-        rc = MQTTAsync_reconnect(cli_);
-
-    if (rc != MQTTASYNC_SUCCESS) {
-        remove_token(tok);
-        throw exception(rc);
+    token_ptr prevTok;
+    connect_options opts;
+    update_connection_handler updateConnection;
+    {
+        guard g(lock_);
+        prevTok = connTok_;
+        if (prevTok)
+            opts = connOpts_;
+        updateConnection = updateConnectionHandler_;
     }
 
-    return tok;
+    if (!prevTok)
+        throw exception(MQTTASYNC_FAILURE, "Can't reconnect before a successful connect");
+
+    // The C library silently ignores a connect request while connected,
+    // so the token would never complete.
+    if (is_connected())
+        throw exception(MQTTASYNC_FAILURE, "Already connected");
+
+    // As before an automatic reconnect, the application can update the
+    // user name and password, such as to supply a new token.
+    if (updateConnection) {
+        connect_data data{opts.get_user_name(), opts.get_password()};
+        if (updateConnection(data)) {
+            auto userName = data.get_user_name();
+            opts.set_user_name(userName.empty() ? string_ref{} : string_ref{userName});
+            opts.set_password(data.get_password());
+        }
+    }
+
+    // MQTTAsync_reconnect() can't report a failure, since the C library
+    // clears the connect callbacks after the first connect completes. So
+    // connect again with the previous options and a new token, which
+    // installs both the success and failure callbacks. The new token
+    // keeps the listener and context of the previous one.
+    auto listener = prevTok->get_action_callback();
+    auto tok = listener
+                   ? token::create(
+                         token::Type::CONNECT, *this, prevTok->get_user_context(), *listener
+                     )
+                   : token::create(token::Type::CONNECT, *this);
+
+    return start_connect(std::move(opts), std::move(tok));
 }
 
 // --------------------------------------------------------------------------
@@ -621,6 +793,9 @@ delivery_token_ptr async_client::publish(
 
 delivery_token_ptr async_client::publish(const_message_ptr msg)
 {
+    msg->validate_topic();
+    check_publish_version();
+
     auto tok = delivery_token::create(*this, msg);
     add_token(tok);
 
@@ -644,6 +819,9 @@ delivery_token_ptr async_client::publish(
     const_message_ptr msg, void* userContext, iaction_listener& cb
 )
 {
+    msg->validate_topic();
+    check_publish_version();
+
     delivery_token_ptr tok = delivery_token::create(*this, msg, userContext, cb);
     add_token(tok);
 
@@ -672,6 +850,8 @@ token_ptr async_client::subscribe(
     const properties& props /*=properties()*/
 )
 {
+    validate_topic_filter(topicFilter);
+
     auto tok = token::create(token::Type::SUBSCRIBE, *this, topicFilter);
     tok->set_num_expected(0);  // Indicates non-array response for single val
     add_token(tok);
@@ -698,6 +878,8 @@ token_ptr async_client::subscribe(
     const properties& props /*=properties()*/
 )
 {
+    validate_topic_filter(topicFilter);
+
     auto tok = token::create(token::Type::SUBSCRIBE, *this, topicFilter, userContext, cb);
     tok->set_num_expected(0);
     add_token(tok);
@@ -726,6 +908,7 @@ token_ptr async_client::subscribe(
 )
 {
     size_t n = topicFilters->size();
+    validate_topic_filters(*topicFilters);
 
     if (n != qos.size())
         throw std::invalid_argument("Collection sizes don't match");
@@ -761,6 +944,7 @@ token_ptr async_client::subscribe(
 )
 {
     size_t n = topicFilters->size();
+    validate_topic_filters(*topicFilters);
 
     if (n != qos.size())
         throw std::invalid_argument("Collection sizes don't match");
@@ -793,6 +977,8 @@ token_ptr async_client::subscribe(
 token_ptr async_client::
     unsubscribe(const string& topicFilter, const properties& props /*=properties()*/)
 {
+    validate_topic_filter(topicFilter);
+
     auto tok = token::create(token::Type::UNSUBSCRIBE, *this, topicFilter);
     tok->set_num_expected(0);  // Indicates non-array response for single val
     add_token(tok);
@@ -815,6 +1001,7 @@ token_ptr async_client::unsubscribe(
 )
 {
     size_t n = topicFilters->size();
+    validate_topic_filters(*topicFilters);
 
     auto tok = token::create(token::Type::UNSUBSCRIBE, *this, topicFilters);
     tok->set_num_expected(n);
@@ -839,6 +1026,7 @@ token_ptr async_client::unsubscribe(
 )
 {
     size_t n = topicFilters->size();
+    validate_topic_filters(*topicFilters);
 
     auto tok = token::create(token::Type::UNSUBSCRIBE, *this, topicFilters, userContext, cb);
     tok->set_num_expected(n);
@@ -862,6 +1050,8 @@ token_ptr async_client::unsubscribe(
     const properties& props /*=properties()*/
 )
 {
+    validate_topic_filter(topicFilter);
+
     auto tok = token::create(token::Type::UNSUBSCRIBE, *this, topicFilter, userContext, cb);
     add_token(tok);
 
@@ -892,7 +1082,19 @@ void async_client::start_consuming()
     // TODO: Should we replace user callback?
     // userCallback_ = nullptr;
 
-    que_.reset(new thread_queue<event>);
+    // Once created, the queue is never replaced. A C library callback or a
+    // consumer thread could still be using a queue that was closed by
+    // stop_consuming(), so it is cleared and reopened instead.
+    {
+        guard g(lock_);
+        if (que_) {
+            que_->clear();
+            que_->reopen();
+        }
+        else {
+            que_.reset(new thread_queue<event>);
+        }
+    }
 
     int rc = MQTTAsync_setCallbacks(
         cli_, this, &async_client::on_connection_lost, &async_client::on_message_arrived,
@@ -920,6 +1122,9 @@ void async_client::stop_consuming()
 
 event async_client::consume_event()
 {
+    if (!que_)
+        throw mqtt::exception(-1, "Consumer not started");
+
     event evt;
     try {
         evt = que_->get();
@@ -932,6 +1137,9 @@ event async_client::consume_event()
 
 bool async_client::try_consume_event(event* evt)
 {
+    if (!que_)
+        throw mqtt::exception(-1, "Consumer not started");
+
     bool res = false;
     try {
         res = que_->try_get(evt);

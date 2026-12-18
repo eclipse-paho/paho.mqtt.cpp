@@ -16,6 +16,8 @@
  *    Frank Pagliughi - initial implementation and documentation
  *******************************************************************************/
 
+#include <cstdio>
+
 #include "mqtt/properties.h"
 
 namespace mqtt {
@@ -24,12 +26,19 @@ namespace mqtt {
 
 std::string to_string(ReasonCode reasonCode)
 {
-    return std::string{MQTTReasonCode_toString(MQTTReasonCodes(reasonCode))};
+    // The C library returns NULL for values it doesn't recognize, which
+    // could come from a non-conforming server.
+    if (auto s = MQTTReasonCode_toString(MQTTReasonCodes(reasonCode)); s)
+        return std::string{s};
+
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "Unknown reason code (0x%02X)", unsigned(reasonCode));
+    return std::string{buf};
 }
 
 std::ostream& operator<<(std::ostream& os, ReasonCode reasonCode)
 {
-    os << MQTTReasonCode_toString(MQTTReasonCodes(reasonCode));
+    os << to_string(reasonCode);
     return os;
 }
 

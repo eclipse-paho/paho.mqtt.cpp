@@ -250,8 +250,10 @@ TEST_CASE("persistence", "[persistence]")
 
     SECTION("test persistence remove")
     {
+        // The C library removes keys that don't exist, so that isn't an error,
+        // even though the mock throws an exception.
         REQUIRE(
-            MQTTCLIENT_PERSISTENCE_ERROR ==
+            MQTTASYNC_SUCCESS ==
             dcp::persistence_remove(handle_, const_cast<char*>(INVALID_KEY))
         );
         REQUIRE(
@@ -263,6 +265,27 @@ TEST_CASE("persistence", "[persistence]")
         REQUIRE(
             MQTTCLIENT_PERSISTENCE_ERROR ==
             dcp::persistence_containskey(handle_, const_cast<char*>(KEY))
+        );
+    }
+
+    SECTION("test persistence remove failure")
+    {
+        // Failing to remove a key that exists is still an error
+        struct stuck_persistence : public mock_persistence
+        {
+            void remove(const std::string&) override { throw persistence_exception(); }
+        } stuck;
+
+        iclient_persistence* handle = &stuck;
+        stuck.put(KEY, {string_view("x", 1)});
+
+        REQUIRE(
+            MQTTCLIENT_PERSISTENCE_ERROR ==
+            dcp::persistence_remove(handle, const_cast<char*>(KEY))
+        );
+        REQUIRE(
+            MQTTCLIENT_PERSISTENCE_ERROR ==
+            dcp::persistence_remove(nullptr, const_cast<char*>(KEY))
         );
     }
 

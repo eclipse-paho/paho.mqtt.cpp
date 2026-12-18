@@ -22,6 +22,8 @@
 
 #define UNIT_TESTS
 
+#include <memory>
+
 #include "catch2_version.h"
 #include "mock_async_client.h"
 #include "mqtt/connect_options.h"
@@ -53,6 +55,10 @@ static constexpr token::Type TOKEN_TYPE = token::Type::CONNECT;
 
 static const std::string HTTP_PROXY{"http://localhost:80"};
 static const std::string HTTPS_PROXY{"https://localhost:443"};
+
+static const name_value_collection HTTP_HEADERS{
+    {"X-Header-One", "one"}, {"X-Header-Two", "two"}
+};
 
 // ----------------------------------------------------------------------
 // Test the default constructor
@@ -201,6 +207,87 @@ TEST_CASE("connect_options copy ctor", "[options]")
         REQUIRE(1 == opts.get_properties().size());
         REQUIRE(opts.get_properties().contains(property::SESSION_EXPIRY_INTERVAL));
         REQUIRE(opts.c_struct().connectProperties == &opts.get_properties().c_struct());
+    }
+
+    SECTION("http headers")
+    {
+        orgOpts.set_http_headers({{"Sec-WebSocket-Protocol", "mqtt"}});
+
+        connect_options opts{orgOpts};
+
+        // The copy must point at its own header array, not the original's
+        const auto& copts = opts.c_struct();
+        REQUIRE(copts.httpHeaders != nullptr);
+        REQUIRE(copts.httpHeaders == opts.get_http_headers().c_arr());
+        REQUIRE(copts.httpHeaders != orgOpts.c_struct().httpHeaders);
+        REQUIRE(0 == strcmp("Sec-WebSocket-Protocol", copts.httpHeaders[0].name));
+        REQUIRE(0 == strcmp("mqtt", copts.httpHeaders[0].value));
+    }
+
+    SECTION("no http headers")
+    {
+        connect_options opts{orgOpts};
+        REQUIRE(opts.c_struct().httpHeaders == nullptr);
+    }
+}
+
+// ----------------------------------------------------------------------
+// Test copies of HTTP headers outliving the original object.
+// ----------------------------------------------------------------------
+
+TEST_CASE("connect_options http headers outlive original", "[options]")
+{
+    const name_value_collection HDRS{{"Sec-WebSocket-Protocol", "mqtt"}};
+
+    SECTION("builder finalize")
+    {
+        // finalize() returns a copy; the builder is destroyed at the end of
+        // the statement.
+        auto opts = connect_options_builder::ws().http_headers(HDRS).finalize();
+
+        const auto& copts = opts.c_struct();
+        REQUIRE(copts.httpHeaders == opts.get_http_headers().c_arr());
+        REQUIRE(0 == strcmp("mqtt", copts.httpHeaders[0].value));
+    }
+
+    SECTION("copy assignment")
+    {
+        connect_options opts;
+        {
+            connect_options orgOpts;
+            orgOpts.set_http_headers(HDRS);
+            opts = orgOpts;
+        }
+        const auto& copts = opts.c_struct();
+        REQUIRE(copts.httpHeaders == opts.get_http_headers().c_arr());
+        REQUIRE(0 == strcmp("mqtt", copts.httpHeaders[0].value));
+    }
+
+    SECTION("move constructor")
+    {
+        connect_options orgOpts;
+        orgOpts.set_http_headers(HDRS);
+
+        connect_options opts{std::move(orgOpts)};
+        REQUIRE(opts.c_struct().httpHeaders == opts.get_http_headers().c_arr());
+    }
+
+    SECTION("move assignment")
+    {
+        connect_options orgOpts;
+        orgOpts.set_http_headers(HDRS);
+
+        connect_options opts;
+        opts = std::move(orgOpts);
+        REQUIRE(opts.c_struct().httpHeaders == opts.get_http_headers().c_arr());
+    }
+
+    SECTION("headers cleared")
+    {
+        connect_options opts;
+        opts.set_http_headers(HDRS);
+        opts.set_http_headers(name_value_collection{});
+        REQUIRE(opts.c_struct().httpHeaders == nullptr);
     }
 }
 
@@ -394,6 +481,86 @@ TEST_CASE("connect_options move_assignment", "[options]")
 }
 
 // ----------------------------------------------------------------------
+// Test that copies and moves keep the C struct's HTTP headers pointing
+// at their own collection, not at the (possibly destroyed) source.
+// ----------------------------------------------------------------------
+
+static void check_http_headers(const connect_options& opts)
+{
+    const auto& c_struct = opts.c_struct();
+
+    REQUIRE(c_struct.httpHeaders == opts.get_http_headers().c_arr());
+
+    REQUIRE(0 == strcmp("X-Header-One", c_struct.httpHeaders[0].name));
+    REQUIRE(0 == strcmp("one", c_struct.httpHeaders[0].value));
+    REQUIRE(0 == strcmp("X-Header-Two", c_struct.httpHeaders[1].name));
+    REQUIRE(0 == strcmp("two", c_struct.httpHeaders[1].value));
+    REQUIRE(c_struct.httpHeaders[2].name == nullptr);
+}
+
+TEST_CASE("connect_options http_headers copy and move", "[options]")
+{
+    SECTION("copy ctor")
+    {
+        auto orgOpts = std::make_unique<connect_options>();
+        orgOpts->set_http_headers(HTTP_HEADERS);
+
+        connect_options opts{*orgOpts};
+        orgOpts.reset();
+
+        check_http_headers(opts);
+    }
+
+    SECTION("move ctor")
+    {
+        auto orgOpts = std::make_unique<connect_options>();
+        orgOpts->set_http_headers(HTTP_HEADERS);
+
+        connect_options opts{std::move(*orgOpts)};
+        orgOpts.reset();
+
+        check_http_headers(opts);
+    }
+
+    SECTION("copy assignment")
+    {
+        auto orgOpts = std::make_unique<connect_options>();
+        orgOpts->set_http_headers(HTTP_HEADERS);
+
+        connect_options opts;
+        opts = *orgOpts;
+        orgOpts.reset();
+
+        check_http_headers(opts);
+    }
+
+    SECTION("move assignment")
+    {
+        auto orgOpts = std::make_unique<connect_options>();
+        orgOpts->set_http_headers(HTTP_HEADERS);
+
+        connect_options opts;
+        opts = std::move(*orgOpts);
+        orgOpts.reset();
+
+        check_http_headers(opts);
+    }
+
+    SECTION("builder")
+    {
+        auto opts = connect_options_builder().http_headers(HTTP_HEADERS).finalize();
+        check_http_headers(opts);
+    }
+
+    SECTION("no headers")
+    {
+        connect_options orgOpts;
+        connect_options opts{orgOpts};
+        REQUIRE(opts.c_struct().httpHeaders == nullptr);
+    }
+}
+
+// ----------------------------------------------------------------------
 // Test set/get of the user and password.
 // ----------------------------------------------------------------------
 
@@ -449,6 +616,78 @@ TEST_CASE("connect_options set_long_user", "[options]")
     REQUIRE(c_struct.password == nullptr);
     REQUIRE(passwd.size() == size_t(c_struct.binarypwd.len));
     REQUIRE(0 == memcmp(passwd.data(), c_struct.binarypwd.data, PASSWD.size()));
+}
+
+// ----------------------------------------------------------------------
+// The user name and password are sent with 16-bit lengths, so anything
+// longer must be rejected.
+// ----------------------------------------------------------------------
+
+TEST_CASE("connect_options user and password length limits", "[options]")
+{
+    connect_options opts{USER, PASSWD};
+
+    REQUIRE_THROWS_AS(opts.set_user_name(std::string(65536, 'x')), mqtt::exception);
+    REQUIRE_THROWS_AS(opts.set_password(std::string(65536, 'x')), mqtt::exception);
+
+    // The previous values are kept
+    REQUIRE(USER == opts.get_user_name());
+    REQUIRE(PASSWD == opts.get_password_str());
+
+    // The maximum length is OK
+    opts.set_user_name(std::string(65535, 'x'));
+    opts.set_password(std::string(65535, 'y'));
+    REQUIRE(65535 == opts.get_user_name().length());
+    REQUIRE(65535 == opts.c_struct().binarypwd.len);
+
+    connect_data data;
+    REQUIRE_THROWS_AS(data.set_user_name(std::string(65536, 'x')), mqtt::exception);
+    REQUIRE_THROWS_AS(data.set_password(std::string(65536, 'x')), mqtt::exception);
+}
+
+// ----------------------------------------------------------------------
+// The options keep a private copy of the password, which is shared by
+// copies of the options.
+// ----------------------------------------------------------------------
+
+TEST_CASE("connect_options password copy", "[options]")
+{
+    binary_ref pwd{PASSWD};
+
+    connect_options opts;
+    opts.set_password(pwd);
+
+    REQUIRE(PASSWD == opts.get_password_str());
+    REQUIRE(opts.get_password().ptr() != pwd.ptr());
+
+    connect_options cpy{opts};
+    REQUIRE(cpy.get_password().ptr() == opts.get_password().ptr());
+
+    connect_data data;
+    data.set_password(pwd);
+    REQUIRE(PASSWD == data.get_password().str());
+    REQUIRE(data.get_password().ptr() != pwd.ptr());
+}
+
+// ----------------------------------------------------------------------
+// connect_data can be default-constructed and copied
+// ----------------------------------------------------------------------
+
+TEST_CASE("connect_data constructors", "[options]")
+{
+    connect_data empty;
+    REQUIRE(empty.get_user_name().empty());
+    REQUIRE(empty.get_password().empty());
+
+    connect_data org{USER, PASSWD};
+    connect_data cpy{org};
+
+    REQUIRE(USER == cpy.get_user_name());
+    REQUIRE(PASSWD == cpy.get_password().str());
+
+    // The copy's C struct points to its own data
+    org.set_user_name("other");
+    REQUIRE(USER == cpy.get_user_name());
 }
 
 // ----------------------------------------------------------------------
@@ -576,6 +815,14 @@ TEST_CASE("set_token", "[options]")
         // Turn it off
         opts.set_automatic_reconnect(false);
         REQUIRE_FALSE(opts.get_automatic_reconnect());
+    }
+}
+
+TEST_CASE("connect_options version ctor", "[options]")
+{
+    for (int ver : {MQTTVERSION_DEFAULT, MQTTVERSION_3_1, MQTTVERSION_3_1_1, MQTTVERSION_5}) {
+        REQUIRE(connect_options(ver).get_mqtt_version() == ver);
+        REQUIRE(connect_options_builder(ver).finalize().get_mqtt_version() == ver);
     }
 }
 

@@ -61,6 +61,13 @@ public:
     virtual void connected(const string& /*cause*/) {}
     /**
      * This method is called when the connection to the server is lost.
+     *
+     * When an MQTT v5 server closes the connection by sending a DISCONNECT
+     * packet, this is only called if the application isn't told about it
+     * in another way: through async_client::set_disconnected_handler(),
+     * which gives the reason code and properties from the packet, or
+     * through the consumer queue. It is not called when the application
+     * disconnects the client.
      */
     virtual void connection_lost(const string& /*cause*/) {}
     /**

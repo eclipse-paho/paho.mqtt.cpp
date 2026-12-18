@@ -136,6 +136,11 @@ public:
     virtual string get(const string& key) const = 0;
     /**
      * Remove the data for the specified key.
+     *
+     * The library often calls this for keys that don't exist. It's fine to
+     * ignore those, or to throw an exception, as long as contains_key()
+     * returns @em false for the key.
+     *
      * @param key The key
      */
     virtual void remove(const string& key) = 0;

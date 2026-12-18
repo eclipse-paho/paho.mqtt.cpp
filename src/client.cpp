@@ -69,13 +69,18 @@ client::client(const create_options& opts)
 
 void client::set_callback(callback& cb)
 {
-    userCallback_ = &cb;
+    // Only replace the callback once the async client accepts it, so that a
+    // rejected one is never called.
     cli_.set_callback(*this);
+    userCallback_ = &cb;
 }
 
 connect_response client::connect()
 {
-    cli_.start_consuming();
+    // With a user callback, nothing would read them from the queue,
+    // so it would grow without limit.
+    if (!userCallback_)
+        cli_.start_consuming();
     auto tok = cli_.connect();
     if (!tok->wait_for(timeout_))
         throw timeout_error();
@@ -84,7 +89,8 @@ connect_response client::connect()
 
 connect_response client::connect(connect_options opts)
 {
-    cli_.start_consuming();
+    if (!userCallback_)
+        cli_.start_consuming();
     auto tok = cli_.connect(std::move(opts));
     if (!tok->wait_for(timeout_))
         throw timeout_error();
@@ -181,5 +187,4 @@ void client::disconnect(int timeoutMS)
 }
 
 /////////////////////////////////////////////////////////////////////////////
-// end namespace mqtt
 }  // namespace mqtt

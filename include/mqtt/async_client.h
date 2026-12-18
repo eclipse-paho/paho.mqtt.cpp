@@ -34,6 +34,7 @@
 #ifndef __mqtt_async_client_h
 #define __mqtt_async_client_h
 
+#include <atomic>
 #include <functional>
 #include <list>
 #include <memory>
@@ -60,9 +61,9 @@
 namespace mqtt {
 
 /** The version number for the client library. */
-const uint32_t PAHO_MQTTPP_VERSION = 0x01060000;
+const uint32_t PAHO_MQTTPP_VERSION = 0x01070000;
 /** The version string for the client library  */
-const string PAHO_MQTTPP_VERSION_STR("Paho MQTT C++ (mqttpp) v1.6.0");
+const string PAHO_MQTTPP_VERSION_STR("Paho MQTT C++ (mqttpp) v1.7.0");
 /** Copyright notice for the client library */
 const string PAHO_MQTTPP_COPYRIGHT("Copyright (c) 2013-2026 Frank Pagliughi");
 
@@ -167,7 +168,7 @@ private:
     /** A user persistence wrapper (if any) */
     std::unique_ptr<MQTTClient_persistence> persist_{};
     /** Callback supplied by the user (if any) */
-    callback* userCallback_{};
+    std::atomic<callback*> userCallback_{nullptr};
     /** Connection handler */
     connection_handler connHandler_;
     /** Connection lost handler */
@@ -188,6 +189,20 @@ private:
     std::list<delivery_token_ptr> pendingDeliveryTokens_;
     /** A queue of messages for consumer API */
     consumer_queue_type que_;
+    /** A DISCONNECT from the server, to report when the connection is closed */
+    std::unique_ptr<disconnected_event> pendingDisconnect_;
+    /** Whether the application has requested a connection */
+    std::atomic<bool> connectRequested_{false};
+
+    /**
+     * Gets the consumer queue, if any, for use by the C library callbacks.
+     * Once created, the queue is not destroyed until the client is, so the
+     * pointer remains valid after the lock is released.
+     */
+    thread_queue<event>* consumer_queue() const {
+        guard g(lock_);
+        return que_.get();
+    }
 
     /** Callbacks from the C library */
     static void on_connected(void* context, char* cause);
@@ -227,6 +242,31 @@ private:
      * @throw exception if an argument is invalid
      */
     void create();
+    /** Tells the application about a DISCONNECT from the server, if there is one */
+    bool report_disconnected();
+    /** Whether the client can only connect with the version it was created with */
+    bool is_version_locked() const;
+    /**
+     * Resolves the MQTT version to use for a connection.
+     * @throw exception if it conflicts with the version of the client.
+     */
+    void prepare_connect(connect_options& opts) const;
+    /**
+     * Starts a connection with the options and token.
+     * If the C library accepts the request, the options and token are kept
+     * for reconnect(). Otherwise the client is left as it was.
+     * @param opts The options for the connection.
+     * @param tok The token to complete when the connect succeeds or fails.
+     * @return The token.
+     * @throw exception if the client is already connected, or if the C
+     *  	  library rejects the request.
+     */
+    token_ptr start_connect(connect_options opts, token_ptr tok);
+    /**
+     * Checks that the MQTT version is known, so that a message can be queued.
+     * @throw exception if publishing before connect() without a version.
+     */
+    void check_publish_version() const;
 
 public:
     /**
@@ -302,8 +342,14 @@ public:
     /**
      * Sets a callback listener to use for events that happen
      * asynchronously.
+     *
+     * This should be called before connect(), so that no events are missed.
+     * It fails if a connection is being made at the time, in which case any
+     * previous callback is kept.
+     *
      * @param cb callback receiver which will be invoked for certain
      *  		 asynchronous events
+     * @throw exception if the client is busy connecting or disconnecting.
      */
     void set_callback(callback& cb) override;
     /**
@@ -314,17 +360,53 @@ public:
     void disable_callbacks() override;
     /**
      * Callback for when a connection is made.
+     * This can be set at any time, including while connecting.
      * @param cb Callback functor for when the connection is made.
      */
     void set_connected_handler(connection_handler cb) /*override*/;
     /**
-     * Callback for when a connection is lost.
+     * Callback for when a connection is lost unexpectedly.
+     *
+     * When an MQTT v5 server closes the connection by sending a DISCONNECT
+     * packet, this is only called if the application isn't told about it
+     * in another way: through the disconnected handler, if one is set, or
+     * as a `disconnected_event` in the consumer queue, if consuming was
+     * started.
+     *
+     * When the client was given more than one server URI, a reconnect
+     * started from the handler is reported to the token's listener as a failure
+     * first, and then as a success when it connects. The C library tries
+     * the next server itself after calling this, and it rejects that
+     * attempt as a duplicate of the application's, which fails the
+     * application's token. Use automatic reconnect instead in that case.
+     *
      * @param cb Callback functor for when the connection is lost.
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous handler is kept.
      */
     void set_connection_lost_handler(connection_handler cb) /*override*/;
     /**
      * Callback for when a disconnect packet is received from the server.
+     *
+     * Only an MQTT v5 server can send one. When this is called, the
+     * connection lost callback and handler are not, so an application that
+     * reconnects manually needs to do so for both.
+     *
+     * The connection is already closed when this is called, so it can start
+     * a new one with connect() or reconnect(), perhaps depending on the
+     * reason code. As with any callback, though, it must not wait on the
+     * returned token or let an exception escape.
+     *
+     * When the client was given more than one server URI, a reconnect
+     * started from the handler is reported to the token's listener as a failure
+     * first, and then as a success when it connects. The C library tries
+     * the next server itself after calling this, and it rejects that
+     * attempt as a duplicate of the application's, which fails the
+     * application's token. Use automatic reconnect instead in that case.
+     *
      * @param cb Callback for when the disconnect packet is received.
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous handler is kept.
      */
     void set_disconnected_handler(disconnected_handler cb) /*override*/;
     /**
@@ -333,29 +415,53 @@ public:
      * be installed individually using this method, or installled as a
      * listener object.
      * @param cb The callback functor to register with the library.
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous handler is kept.
      */
     void set_message_callback(message_handler cb) /*override*/;
     /**
      * Sets a callback to allow the application to update the connection
-     * data on automatic reconnects.
+     * data on automatic reconnects, and before each reconnect().
+     *
+     * It's given the user name and password used for the previous
+     * connection. If it changes them and returns @em true, they are used
+     * for this one. After reconnect(), the new ones are also returned by
+     * get_connect_options().
+     *
      * @param cb The callback functor to register with the library.
+     * @throw exception if the client is busy connecting or disconnecting,
+     *  	  in which case the previous handler is kept.
      */
     void set_update_connection_handler(update_connection_handler cb);
     /**
      * Connects to an MQTT server using the default options.
+     * This uses the MQTT version from the create options, if it was set
+     * there, or v3.x otherwise.
      * @return token used to track and wait for the connect to complete. The
      *  	   token will be passed to any callback that has been set.
-     * @throw exception for non security related problems
+     * @throw exception for non security related problems, including if
+     *  	  the client is already connected, or another connect is in
+     *  	  progress.
      * @throw security_exception for security related problems
      */
     token_ptr connect() override;
     /**
      * Connects to an MQTT server using the provided connect options.
+     *
+     * If the connect options don't specify the MQTT version, this uses the
+     * one from the create options, if it was set there, or v3.x otherwise.
+     *
+     * If the client was created with a specific version and the option to
+     * publish at any time, it can only connect with that version. Any other
+     * is rejected with the error MQTTASYNC_WRONG_MQTT_VERSION.
+     *
      * @param options a set of connection parameters that override the
      *  			  defaults.
      * @return token used to track and wait for the connect to complete. The
      *  	   token will be passed to any callback that has been set.
-     * @throw exception for non security related problems
+     * @throw exception for non security related problems, including if
+     *  	  the client is already connected, or another connect is in
+     *  	  progress.
      * @throw security_exception for security related problems
      */
     token_ptr connect(connect_options options) override;
@@ -369,7 +475,9 @@ public:
      *  			   completes.
      * @return token used to track and wait for the connect to complete. The
      *  	   token will be passed to any callback that has been set.
-     * @throw exception for non security related problems
+     * @throw exception for non security related problems, including if
+     *  	  the client is already connected, or another connect is in
+     *  	  progress.
      * @throw security_exception for security related problems
      */
     token_ptr connect(
@@ -383,7 +491,9 @@ public:
      *  			   completes.
      * @return token used to track and wait for the connect to complete. The
      *  	   token will be passed to any callback that has been set.
-     * @throw exception for non security related problems
+     * @throw exception for non security related problems, including if
+     *  	  the client is already connected, or another connect is in
+     *  	  progress.
      * @throw security_exception for security related problems
      */
     token_ptr connect(void* userContext, iaction_listener& cb) override {
@@ -392,7 +502,26 @@ public:
     /**
      * Reconnects the client using options from the previous connect.
      * The client must have previously called connect() for this to work.
+     *
+     * This starts a new connect with the same options, and returns a new
+     * token for it, with the same listener and user context as the
+     * previous connect token. The token completes when the connection
+     * succeeds or fails.
+     *
+     * If an update connection handler is set, it's called first, and can
+     * change the user name and password.
+     *
+     * When the client was given more than one server URI, a reconnect
+     * started from a connection lost or disconnected handler is reported to
+     * the token's listener as a failure first, and then as a success when
+     * it connects. The C library tries the next server itself after calling
+     * this, and it rejects that attempt as a duplicate of the
+     * application's, which fails the application's token. Use automatic
+     * reconnect instead in that case.
+     *
      * @return token used to track the progress of the reconnect.
+     * @throw exception if the client is already connected, or connect()
+     *  	  was never called.
      */
     token_ptr reconnect() override;
     /**
@@ -786,6 +915,10 @@ public:
      * Internally, this just creates a thread-safe queue for `mqtt::event`
      * objects, then hooks into the message and state-change callback to
      * push events into the queue in the order received.
+     *
+     * Each time the connection is lost, a single event is placed in the
+     * queue: a `disconnected_event` if an MQTT v5 server sent a DISCONNECT
+     * packet, or a `connection_lost_event` otherwise.
      */
     void start_consuming() override;
     /**
@@ -873,6 +1006,9 @@ public:
      */
     template <typename Rep, class Period>
     event try_consume_event_for(const std::chrono::duration<Rep, Period>& relTime) {
+        if (!que_)
+            throw mqtt::exception(-1, "Consumer not started");
+
         event evt;
         try {
             que_->try_get_for(&evt, relTime);
@@ -912,6 +1048,9 @@ public:
      */
     template <class Clock, class Duration>
     event try_consume_event_until(const std::chrono::time_point<Clock, Duration>& absTime) {
+        if (!que_)
+            throw mqtt::exception(-1, "Consumer not started");
+
         event evt;
         try {
             que_->try_get_until(&evt, absTime);
@@ -1006,7 +1145,7 @@ public:
                 break;
             }
 
-            if (!evt.is_any_disconnect()) {
+            if (evt.is_any_disconnect()) {
                 *msg = const_message_ptr{};
                 break;
             }

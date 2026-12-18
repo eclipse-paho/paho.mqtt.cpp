@@ -113,6 +113,10 @@ void token::on_success(MQTTAsync_successData* rsp)
     unique_lock g(lock_);
     iaction_listener* listener = listener_;
 
+    // Clear anything left from an earlier failure
+    reasonCode_ = ReasonCode::SUCCESS;
+    errMsg_.clear();
+
     if (rsp) {
         msgId_ = rsp->token;
 
@@ -154,6 +158,10 @@ void token::on_success5(MQTTAsync_successData5* rsp)
 {
     unique_lock g(lock_);
     iaction_listener* listener = listener_;
+
+    // Clear anything left from an earlier failure
+    reasonCode_ = ReasonCode::SUCCESS;
+    errMsg_.clear();
     if (rsp) {
         msgId_ = rsp->token;
         reasonCode_ = ReasonCode(rsp->reasonCode);
@@ -255,6 +263,9 @@ void token::reset()
     rc_ = MQTTASYNC_SUCCESS;
     reasonCode_ = ReasonCode::SUCCESS;
     errMsg_.clear();
+    connRsp_.reset();
+    subRsp_.reset();
+    unsubRsp_.reset();
 }
 
 void token::set_action_callback(iaction_listener& listener)
@@ -263,9 +274,11 @@ void token::set_action_callback(iaction_listener& listener)
     listener_ = &listener;
 
     if (complete_) {
+        // Read the result before unlocking, in case reset() runs meanwhile
+        bool ok = (rc_ == MQTTASYNC_SUCCESS);
         g.unlock();
 
-        if (rc_ == MQTTASYNC_SUCCESS)
+        if (ok)
             listener.on_success(*this);
         else
             listener.on_failure(*this);

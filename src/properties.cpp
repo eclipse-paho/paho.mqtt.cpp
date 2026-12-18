@@ -20,6 +20,13 @@
 
 namespace mqtt {
 
+// String and binary properties are sent with a 16-bit length
+static void validate_len(const string_ref& s)
+{
+    if (s && s.size() > 65535)
+        throw exception(MQTTASYNC_FAILURE, "Property value is longer than 65535 bytes");
+}
+
 PAHO_MQTTPP_EXPORT const std::map<property::code, std::string_view> property::TYPE_NAME{
     {PAYLOAD_FORMAT_INDICATOR, "PayloadFormatIndicator"},
     {MESSAGE_EXPIRY_INTERVAL, "MessageExpiryInterval"},
@@ -77,6 +84,7 @@ property::property(code c, int32_t val)
 
 property::property(code c, string_ref val)
 {
+    validate_len(val);
     prop_.identifier = ::MQTTPropertyCodes(c);
 
     size_t n = val.size();
@@ -87,6 +95,8 @@ property::property(code c, string_ref val)
 
 property::property(code c, string_ref name, string_ref val)
 {
+    validate_len(name);
+    validate_len(val);
     prop_.identifier = MQTTPropertyCodes(c);
 
     size_t n = name.size();
@@ -106,23 +116,26 @@ property::property(property&& other)
     memset(&other.prop_, 0, sizeof(MQTTProperty));
 }
 
-property::~property()
+void property::free_c_value(MQTTProperty& prop)
 {
-    switch (::MQTTProperty_getType(prop_.identifier)) {
+    switch (::MQTTProperty_getType(prop.identifier)) {
         case MQTTPROPERTY_TYPE_UTF_8_STRING_PAIR:
-            free(prop_.value.value.data);
+            free(prop.value.value.data);
             // Fall-through
 
         case MQTTPROPERTY_TYPE_BINARY_DATA:
         case MQTTPROPERTY_TYPE_UTF_8_ENCODED_STRING:
-            free(prop_.value.data.data);
+            free(prop.value.data.data);
             break;
 
         default:
             // Nothing necessary
             break;
     }
+    std::memset(&prop, 0, sizeof(MQTTProperty));
 }
+
+property::~property() { free_c_value(prop_); }
 
 void property::copy(const MQTTProperty& cprop)
 {
@@ -150,17 +163,22 @@ void property::copy(const MQTTProperty& cprop)
     }
 }
 
+// Both assignment operators must release the memory we already own before
+// taking on the new value.
+
 property& property::operator=(const property& rhs)
 {
-    if (&rhs != this)
+    if (&rhs != this) {
+        free_c_value(prop_);
         copy(rhs.prop_);
-
+    }
     return *this;
 }
 
 property& property::operator=(property&& rhs)
 {
     if (&rhs != this) {
+        free_c_value(prop_);
         std::memcpy(&prop_, &rhs.prop_, sizeof(MQTTProperty));
         memset(&rhs.prop_, 0, sizeof(MQTTProperty));
     }

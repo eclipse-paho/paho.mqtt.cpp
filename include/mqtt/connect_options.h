@@ -97,6 +97,9 @@ class connect_options
     /** Secure HTTPS proxy for websockets */
     string httpsProxy_;
 
+    /** Whether the application chose the MQTT version */
+    bool versionSet_{false};
+
     /** The client has special access */
     friend class async_client;
 
@@ -116,12 +119,19 @@ class connect_options
      * Updates the underlying C structure to match our strings.
      */
     void update_c_struct();
+    /**
+     * Fills in the MQTT version from the one used to create the client, if
+     * the application left it open in these options.
+     * @param ver The MQTT version used to create the client.
+     */
+    void apply_client_version(int ver);
 
     /**
      * Creates the options from a C option struct.
      * @param copts The C options struct.
      */
-    connect_options(const MQTTAsync_connectOptions& copts) : opts_(copts) {}
+    connect_options(const MQTTAsync_connectOptions& copts, bool versionSet = false)
+        : opts_(copts), versionSet_(versionSet) {}
 
 public:
     /** Smart/shared pointer to an object of this class. */
@@ -131,6 +141,9 @@ public:
 
     /**
      * Constructs a new object using the default values.
+     *
+     * If the version is left as the default, the client connects with the
+     * version in its create options, if that was set, or v3.x otherwise.
      *
      * @param ver The MQTT protocol version.
      */
@@ -156,12 +169,12 @@ public:
      * Creates default options for an MQTT v3.x connection.
      * @return Default options for an MQTT v3.x connection.
      */
-    static connect_options v3() { return connect_options(DFLT_C_STRUCT); }
+    static connect_options v3() { return connect_options(DFLT_C_STRUCT, true); }
     /**
      * Creates default options for an MQTT v5 connection.
      * @return Default options for an MQTT v5 connection.
      */
-    static connect_options v5() { return connect_options(DFLT_C_STRUCT5); }
+    static connect_options v5() { return connect_options(DFLT_C_STRUCT5, true); }
     /**
      * Creates default options for an MQTT v3.x connection using WebSockets.
      *
@@ -179,7 +192,7 @@ public:
      *
      * @return Default options for an MQTT v5 connection using websockets.
      */
-    static connect_options v5_ws() { return connect_options(DFLT_C_STRUCT5_WS); }
+    static connect_options v5_ws() { return connect_options(DFLT_C_STRUCT5_WS, true); }
     /**
      * Copy assignment.
      * @param opt Another object to copy.
