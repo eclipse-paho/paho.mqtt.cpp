@@ -26,4 +26,13 @@
 
 #include "mqtt/export.h"
 
+// Whether RTTI is enabled in the compiler. Features that need it, like
+// property::value_type_id(), are left out when it's turned off, such as
+// with -fno-rtti (GCC, Clang) or /GR- (MSVC).
+#if defined(__cpp_rtti) || defined(__GXX_RTTI) || defined(_CPPRTTI)
+    #define PAHO_MQTTPP_HAS_RTTI 1
+#else
+    #define PAHO_MQTTPP_HAS_RTTI 0
+#endif
+
 #endif  // __mqtt_platform_h
