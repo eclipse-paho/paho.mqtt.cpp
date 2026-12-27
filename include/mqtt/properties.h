@@ -34,12 +34,15 @@ extern "C" {
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
-#include <typeinfo>
 
 #include "mqtt/buffer_ref.h"
 #include "mqtt/exception.h"
 #include "mqtt/platform.h"
 #include "mqtt/types.h"
+
+#if PAHO_MQTTPP_HAS_RTTI
+    #include <typeinfo>
+#endif
 
 namespace mqtt {
 
@@ -186,11 +189,14 @@ public:
      * @return A printable name for the property type.
      */
     std::string_view type_name() const;
+#if PAHO_MQTTPP_HAS_RTTI
     /**
      * Gets the typeid for the value contained in the property.
+     * This is only available when the library is compiled with RTTI.
      * @return The typeid for the value contained in the property.
      */
     const std::type_info& value_type_id();
+#endif
 };
 
 std::ostream& operator<<(std::ostream& os, const property& prop);

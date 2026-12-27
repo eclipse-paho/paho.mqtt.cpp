@@ -188,3 +188,25 @@ jobs:
       # There's no MQTT broker on the Windows runner, so this skips the tests
       # that need one.
       run: build/test/unit/${{ matrix.build_type }}/unit_tests.exe "~[client]"
+
+  # Builds the library and examples with RTTI turned off, so a new use of
+  # typeid or dynamic_cast in the library fails here rather than in user builds.
+  no-rtti:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: recursive
+
+    - name: Configure CMake
+      run: >
+        cmake -B ${{ github.workspace }}/build
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_CXX_FLAGS=-fno-rtti
+        -DPAHO_BUILD_EXAMPLES=ON
+        -DPAHO_WITH_MQTT_C=ON
+        -S ${{ github.workspace }}
+
+    - name: Build
+      run: cmake --build ${{ github.workspace }}/build

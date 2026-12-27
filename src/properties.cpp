@@ -193,6 +193,7 @@ std::string_view property::type_name() const
     return std::string_view("Unknown");
 }
 
+#if PAHO_MQTTPP_HAS_RTTI
 const std::type_info& property::value_type_id()
 {
     switch (::MQTTProperty_getType(prop_.identifier)) {
@@ -212,6 +213,7 @@ const std::type_info& property::value_type_id()
     }
     return typeid(int);
 }
+#endif
 
 std::ostream& operator<<(std::ostream& os, const property& prop)
 {
